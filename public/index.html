@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#060918">
+  <title>STARSHOT · rare answers fly higher</title>
+  <meta name="description" content="A party game: everyone answers the same prompts. Obvious answers barely leave the pad. Rare answers fly to deep space.">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400;500;600;700&family=VT323&family=Space+Mono:wght@700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+  <canvas id="sky" aria-hidden="true"></canvas>
+  <canvas id="stage" aria-hidden="true"></canvas>
+  <canvas id="fx" aria-hidden="true"></canvas>
+  <div id="app"></div>
+  <button id="muteBtn" class="icon-btn mute-btn" type="button" aria-label="Mute sound"></button>
+  <button id="menuBtn" class="icon-btn menu-btn" type="button" aria-label="Menu" aria-haspopup="dialog" aria-expanded="false"></button>
+  <div id="gameMenu" class="sheet" hidden></div>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <script src="/js/sfx.js"></script>
+  <script src="/js/scene.js"></script>
+  <script src="/js/world.js"></script>
+  <script src="/js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+# Render Blueprint: one free Node web service that runs the STARSHOT server.
+services:
+  - type: web
+    name: starshot
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /
+    envVars:
+      - key: NODE_VERSION
+        value: "22"

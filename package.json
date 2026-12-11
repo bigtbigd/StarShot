@@ -1,0 +1,13 @@
+{
+  "name": "starshot",
+  "version": "1.0.0",
+  "description": "Party game: everyone answers the same prompts, rare answers fly higher.",
+  "main": "server.js",
+  "private": true,
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
