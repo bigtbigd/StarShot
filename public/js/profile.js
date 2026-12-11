@@ -320,6 +320,24 @@
   };
 
   /* -------------------------------------------------------- answer book */
+  // Deep Space can hold hundreds of answers: show the first few per altitude and a "+N more" button.
+  // The rest are in the page but hidden, so the search box still finds them.
+  const BOOK_CAP = 60;
+  const DROP_CAP = 40;
+  function capChips(list, mine, cap) {
+    const chips = list.map((x, i) => {
+      const me = x.toLowerCase() === mine;
+      return `<span class="bk-chip${me ? ' me' : ''}${i >= cap && !me ? ' xtra' : ''}">${esc(x)}</span>`;
+    }).join('');
+    const more = list.length > cap ? `<button type="button" class="bk-more">+${list.length - cap} more</button>` : '';
+    return `<div class="bk-chips">${chips}${more}</div>`;
+  }
+  function wireMore(root) {
+    root.querySelectorAll('.bk-more').forEach((m) => {
+      m.onclick = () => { SS.sfx.click(); m.closest('.bk-tier').classList.add('all'); };
+    });
+  }
+
   // every answer for one prompt, by altitude, with a search box. arg: { book, mine, back }
   SS.sheets.book = ({ arg }) => {
     const a = arg || {};
@@ -336,16 +354,19 @@
         <div class="bk-tiers">${[6, 5, 4, 3, 2, 1].map((t) => {
           const list = b.tiers[t - 1] || [];
           return `<div class="bk-tier t${t}"><div class="bk-head"><span class="bk-ico">${SS.tierIcon(t)}</span>${TI()[t].name}<span class="bk-pts">${TI()[t].points} pts · ${list.length}</span></div>
-            <div class="bk-chips">${list.map((x) => `<span class="bk-chip ${x.toLowerCase() === mine ? 'me' : ''}">${esc(x)}</span>`).join('')}</div></div>`;
+            ${capChips(list, mine, BOOK_CAP)}</div>`;
         }).join('')}</div>`,
       wire(root) {
         if (a.back && Array.isArray(a.back)) {
           const back = root.querySelector('#tBack');
           if (back) back.onclick = () => { SS.sfx.click(); SS.ui.openSheet(a.back[0], a.back[1]); };
         }
+        wireMore(root);
         const inp = root.querySelector('#bkSearch');
+        const tiers = root.querySelector('.bk-tiers');
         inp.oninput = () => {
           const q = inp.value.trim().toLowerCase();
+          tiers.classList.toggle('searching', !!q); // a search looks through every answer, not just the first ones shown
           root.querySelectorAll('.bk-chip').forEach((c) => c.classList.toggle('hide', !!q && !c.textContent.toLowerCase().includes(q)));
           root.querySelectorAll('.bk-tier').forEach((t) => t.classList.toggle('hide', !!q && !t.querySelector('.bk-chip:not(.hide)')));
         };
@@ -358,12 +379,11 @@
   SS.bookDrop = {
     html(b, mine) {
       const me = String(mine || '').toLowerCase();
-      const chip = (x) => `<span class="bk-chip ${x.toLowerCase() === me ? 'me' : ''}">${esc(x)}</span>`;
       return `<div class="bk-tiers drop-tiers">${[6, 5, 4, 3, 2, 1].map((t) => {
         const list = b.tiers[t - 1] || [];
         if (!list.length) return '';
         return `<div class="bk-tier t${t}"><div class="bk-head"><span class="bk-ico">${SS.tierIcon(t)}</span>${TI()[t].name}<span class="bk-pts">${TI()[t].points} pts${t < 6 ? ' · ' + list.length : ''}</span></div>
-          <div class="bk-chips">${list.map(chip).join('')}</div></div>`;
+          ${capChips(list, me, DROP_CAP)}</div>`;
       }).join('')}<button type="button" class="drop-search">Search all answers ↗</button></div>`;
     },
     toggle(row, drop, b, mine) {
@@ -372,6 +392,7 @@
       if (open && !drop.firstChild) {
         drop.innerHTML = SS.bookDrop.html(b, mine);
         drop.querySelector('.drop-search').onclick = () => { SS.sfx.click(); SS.ui.openSheet('book', { book: b, mine }); };
+        wireMore(drop);
       }
       drop.hidden = !open;
       row.setAttribute('aria-expanded', String(open));

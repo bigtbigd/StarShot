@@ -240,6 +240,11 @@ body:not([data-font-mono="vt323"]) .hud-label, body:not([data-font-mono="vt323"]
 .bk-tier.t1 { --tc: var(--t1); } .bk-tier.t2 { --tc: var(--t2); } .bk-tier.t3 { --tc: var(--t3); }
 .bk-tier.t4 { --tc: var(--t4); } .bk-tier.t5 { --tc: var(--t5); } .bk-tier.t6 { --tc: var(--t6); }
 .bk-tier.hide, .bk-chip.hide { display: none; }
+/* long altitudes show their first answers; +N more (or a search) shows the rest */
+.bk-tiers:not(.searching) .bk-tier:not(.all) .bk-chip.xtra { display: none; }
+.bk-tiers.searching .bk-more, .bk-tier.all .bk-more { display: none; }
+.bk-more { padding: 4px 10px; border-radius: 99px; background: none; border: 1px dashed rgba(255, 255, 255, 0.25); color: var(--cyan); font-size: 13px; cursor: pointer; }
+.bk-more:hover { border-color: var(--cyan); }
 .bk-head { display: flex; align-items: center; gap: 8px; font-family: var(--mono); font-size-adjust: var(--fsa-mono); font-size: 17px; letter-spacing: 0.08em; color: var(--tc); margin-bottom: 8px; }
 .bk-ico svg { width: 20px; height: 20px; display: block; }
 .bk-pts { margin-left: auto; color: var(--dim); font-size: 14px; }

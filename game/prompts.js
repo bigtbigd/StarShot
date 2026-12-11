@@ -267,10 +267,17 @@ const PROMPTS = [
   ...require('./prompts-more').MORE,
   // ...and the newest batch (space, games, food, places) in prompts-extra.js
   ...require('./prompts-extra').EXTRA,
+  // Sports pack, Music pack and general batch 4
+  ...require('./prompts-sports').SPORTS,
+  ...require('./prompts-music').MUSIC,
+  ...require('./prompts-world').WORLD,
 ];
 
 // each prompt's single Supernova answer (see supernova.js); a prompt can also set `supernova: '...'` itself
 const { SUPERNOVA } = require('./supernova');
 for (const p of PROMPTS) if (!p.supernova && SUPERNOVA[p.id]) p.supernova = SUPERNOVA[p.id];
+
+// the big extra answer lists (game/answers/*.js), merged in as Moonshot and Deep Space cuts
+require('./answers-more').addAnswers(PROMPTS);
 
 module.exports = { PROMPTS };
