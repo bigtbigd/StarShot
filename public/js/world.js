@@ -325,7 +325,7 @@
   let linesA = 0, linesT = 0, linesBase = 0;
   const lit = new Array(MAXT + 1).fill(false), flash = new Array(MAXT + 1).fill(0);
   let ring = 0, whiteout = 0, dk = 0, dkT = 0, beat = 0, beatAt = -9, tint = [14, 0, 34], tintColor = '#b388ff';
-  let time = 0, last = 0, shooting = null, nextShoot = 4, zoneName = '', zoneFlash = 0;
+  let time = 0, last = 0, shooting = null, nextShoot = 4, zoneName = '', zoneFlash = 0, tagX = null;
 
   function anchorTarget(h) {
     if (F && F.landedAt === null) return h * 0.6;          // follow the climb
@@ -347,6 +347,180 @@
   // seconds of flight per tier: higher tiers take longer, so the speed stays calm
   const FLIGHT_S = [0.9, 2.1, 2.7, 3.6, 4.8, 6.2, 7.4];
 
+  const TAG_COLOR_FROM_START = true;
+
+  // ---- flight extras. Set any of these to false to switch that piece off.
+  //  sway:   the rocket swings side to side as it climbs, and the answer tag swings behind it
+  //  trail:  a long glowing stardust trail that stays behind the whole flight path
+  //  facts:  little space facts and zone titles at the edges of the screen during the flight
+  //  ruler:  a distance ruler down the right edge, with a YOU marker and real distances
+  //  dust:   drifting space dust everywhere, so the sky never looks empty
+  //  rare:   Deep Space / Supernova landings get light rays, a screen kick and a big title
+  const FX = { sway: true, trail: true, facts: true, ruler: true, dust: true, rare: true };
+
+  // real distances at each altitude line (Liftoff 12 km ... Supernova 4.5 billion km)
+  const KM = [[0, 0], [STOP[1], 12], [STOP[2], 40], [STOP[3], 400], [STOP[4], 384400], [STOP[5], 225e6], [STOP[6], 4.5e9]];
+  function kmAt(rel) {
+    if (rel <= 0) return 0;
+    for (let i = 1; i < KM.length; i++) {
+      const [a0, k0] = KM[i - 1], [a1, k1] = KM[i];
+      if (rel <= a1) { const u = (rel - a0) / (a1 - a0); return i === 1 ? k1 * u : Math.exp(Math.log(k0) + (Math.log(k1) - Math.log(k0)) * u); }
+    }
+    const [a0, k0] = KM[KM.length - 1]; return k0 * Math.pow(3, (rel - a0) / 1300);
+  }
+  function fmtKm(km) {
+    if (km < 10) return km.toFixed(1) + ' km';
+    if (km < 1e6) return Math.round(km).toLocaleString('en-US') + ' km';
+    if (km < 1e9) return (km / 1e6).toFixed(km < 1e7 ? 1 : 0) + ' million km';
+    return (km / 1e9).toFixed(1) + ' billion km';
+  }
+  // [gap (between altitude line g and g+1), how far up the gap, text, 'l' / 'r' side or 'zone']
+  const FACTS = [
+    [0, 0.3, 'hot-air balloons float here', 'l'],
+    [0, 0.72, 'airliners cruise · 11 km', 'r'],
+    [1, 0.35, 'the ozone layer', 'l'],
+    [1, 0.78, 'weather balloons pop · 35 km', 'r'],
+    [2, 0.18, 'shooting stars burn up · 80 km', 'l'],
+    [2, 0.42, 'THE EDGE OF SPACE', 'zone'],
+    [2, 0.64, 'auroras glow up here', 'r'],
+    [2, 0.88, 'the space station orbits · 408 km', 'l'],
+    [3, 0.18, 'GPS satellites · 20,200 km', 'r'],
+    [3, 0.36, 'weather satellites hover · 35,786 km', 'l'],
+    [3, 0.56, 'CISLUNAR SPACE', 'zone'],
+    [3, 0.8, 'radio takes 1 second to get here', 'r'],
+    [4, 0.16, 'Webb telescope · 1.5 million km', 'l'],
+    [4, 0.4, 'INTERPLANETARY SPACE', 'zone'],
+    [4, 0.62, 'Venus at its closest · 38 million km', 'r'],
+    [4, 0.84, 'sunlight takes 8 minutes to reach Earth', 'l'],
+    [5, 0.14, 'the asteroid belt', 'r'],
+    [5, 0.32, 'Jupiter · 778 million km', 'l'],
+    [5, 0.5, 'THE OUTER PLANETS', 'zone'],
+    [5, 0.66, 'Saturn · 1.4 billion km', 'r'],
+    [5, 0.84, 'Uranus · 2.9 billion km', 'l'],
+    [6, 0.3, 'Voyager 1 is still flying out here', 'r'],
+  ];
+  const gapA = (g, u) => { const lo = g === 0 ? 0 : STOP[g], hi = g >= MAXT ? STOP[MAXT] + 1300 : STOP[g + 1]; return lo + (hi - lo) * u; };
+
+  function drawFacts(ctx, v, base, alpha) {
+    const small = v.w < 520;
+    for (const [g, u, text, side] of FACTS) {
+      const y = v.y(base + gapA(g, u));
+      if (y < -30 || y > v.h + 30) continue;
+      ctx.save();
+      ctx.textBaseline = 'middle';
+      if (side === 'zone') {
+        ctx.globalAlpha = alpha * 0.85;
+        ctx.font = `400 ${Math.round((small ? 15 : 19) * SS.font.monoK)}px ${SS.font.mono}`;
+        ctx.fillStyle = '#7fe3ff'; ctx.shadowColor = '#4fd8ff'; ctx.shadowBlur = 10;
+        ctx.textAlign = 'left';
+        if (ctx.letterSpacing !== undefined) ctx.letterSpacing = small ? '2px' : '4px';
+        ctx.fillText('—— ' + text, v.w * 0.05, y);
+      } else {
+        ctx.globalAlpha = alpha * 0.5;
+        ctx.font = `400 ${Math.round((small ? 11 : 14) * SS.font.monoK)}px ${SS.font.mono}`;
+        ctx.fillStyle = '#c8d0f0';
+        if (side === 'l') { ctx.textAlign = 'left'; ctx.fillText('— ' + text, v.w * 0.05, y); }
+        else { ctx.textAlign = 'right'; ctx.fillText(text + ' —', v.w * 0.95 - (FX.ruler ? 10 : 0), y); }
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawRuler(ctx, v, base, alpha, youAlt, flying) {
+    const x = v.w - 10, small = v.w < 520;
+    ctx.save();
+    ctx.globalAlpha = alpha * 0.55;
+    ctx.strokeStyle = '#8f9bd0'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(x + 0.5, 0); ctx.lineTo(x + 0.5, v.h); ctx.stroke();
+    // a tick every 100 units, a long one every 500 with its distance
+    const aTop = youAlt + v.h, aBot = youAlt - v.h;
+    ctx.font = `400 ${Math.round(11 * SS.font.monoK)}px ${SS.font.mono}`;
+    ctx.textAlign = 'right'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#aeb8e6';
+    for (let a = Math.ceil((aBot - base) / 100) * 100; a <= aTop - base; a += 100) {
+      if (a < 0) continue;
+      const y = v.y(base + a);
+      if (y < -10 || y > v.h + 10) continue;
+      const major = a % 500 === 0;
+      ctx.beginPath(); ctx.moveTo(x - (major ? 8 : 4), y + 0.5); ctx.lineTo(x, y + 0.5); ctx.stroke();
+      if (major && !small && a > 0) ctx.fillText(fmtKm(kmAt(a)), x - 12, y);
+    }
+    ctx.restore();
+    // YOU marker
+    const y = v.y(youAlt);
+    if (y > 0 && y < v.h) {
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = '#ff5e7a'; ctx.shadowColor = '#ff5e7a'; ctx.shadowBlur = 8;
+      ctx.beginPath(); ctx.moveTo(x - 1, y); ctx.lineTo(x + 7, y - 5); ctx.lineTo(x + 7, y + 5); ctx.closePath(); ctx.fill();
+      ctx.fillRect(x - 14, y - 0.75, 13, 1.5);
+      ctx.shadowBlur = 0;
+      ctx.font = `400 ${Math.round((small ? 11 : 12) * SS.font.monoK)}px ${SS.font.mono}`;
+      ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+      ctx.fillText(flying || !small ? 'YOU · ' + fmtKm(kmAt(youAlt - base)) : 'YOU', x - 18, y);
+      ctx.restore();
+    }
+  }
+
+  // world-anchored specks of dust: the camera flies past them, so you can feel the speed
+  function drawDust(ctx, v, cam, vel) {
+    const BAND = 22, a0 = cam - v.h * 1.2, a1 = cam + v.h * 1.2;
+    const streak = clamp(Math.abs(vel) * 0.012, 0, 26);
+    ctx.save();
+    ctx.lineCap = 'round';
+    for (let b = Math.floor(a0 / BAND); b <= a1 / BAND; b++) {
+      for (let j = 0; j < 2; j++) {
+        const r1 = hash(b, 11 + j * 7), r2 = hash(b, 29 + j * 5), r3 = hash(b, 41 + j * 3);
+        if (r3 > 0.55) continue;
+        const a = b * BAND + r2 * BAND, y = v.y(a), x = r1 * v.w;
+        if (y < -30 || y > v.h + 30) continue;
+        const tw = 0.6 + 0.4 * Math.sin(time * (1 + r2 * 2) + r1 * 20);
+        const sz = 0.6 + r2 * 1.3;
+        ctx.globalAlpha = (0.12 + r3 * 0.45) * tw;
+        ctx.strokeStyle = ctx.fillStyle = r1 < 0.15 ? '#ffd9a8' : r1 > 0.85 ? '#a8e6ff' : '#dfe4ff';
+        if (streak > 2) { ctx.lineWidth = sz * 1.4; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y - streak * (0.5 + r2)); ctx.stroke(); }
+        else { ctx.fillRect(x, y, sz * 1.4, sz * 1.4); }
+      }
+    }
+    ctx.restore();
+  }
+
+  // god rays + a big title for a Deep Space / Supernova landing
+  function drawRare(ctx, w, h, x, y, f, t, s) {
+    const since = t - f.landedAt;
+    if (since < 0) return;
+    const T = SS.TIERS[f.tier], nova = f.tier === MAXT;
+    const fade = since < 0.25 ? since / 0.25 : clamp(1 - (since - f.SUSPENSE + 0.2) / 0.6, 0, 1);
+    if (fade <= 0) return;
+    // rays
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.translate(x, y);
+    ctx.rotate(time * (nova ? 0.25 : 0.15));
+    const n = nova ? 14 : 9, len = Math.max(w, h) * 0.8;
+    for (let i = 0; i < n; i++) {
+      ctx.rotate(TAU / n);
+      const g = ctx.createLinearGradient(0, 0, len, 0);
+      g.addColorStop(0, A.rgba(A.hex(T.color), 0.22 * fade));
+      g.addColorStop(1, A.rgba(A.hex(T.color), 0));
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(len, -len * 0.06); ctx.lineTo(len, len * 0.06); ctx.closePath(); ctx.fill();
+    }
+    ctx.restore();
+    // title: pops in big, settles, glows
+    const pop = since < 0.5 ? 1 + (1 - A.ease(since / 0.5)) * 0.8 : 1;
+    const fs = Math.round(clamp(w * 0.085, 30, 64) * pop);
+    ctx.save();
+    ctx.globalAlpha = fade;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = `700 ${fs}px 'Pixelify Sans', ${SS.font.display || 'sans-serif'}`;
+    if (ctx.letterSpacing !== undefined) ctx.letterSpacing = Math.round(fs * 0.12) + 'px';
+    ctx.shadowColor = T.color; ctx.shadowBlur = 26 + Math.sin(time * 6) * 8;
+    ctx.fillStyle = nova ? '#ffe9b0' : '#efe4ff';
+    const ty = clamp(y - 190 * s, h * 0.16, h * 0.4);
+    ctx.fillText(nova ? 'SUPERNOVA!' : 'DEEP SPACE!', w / 2, ty);
+    ctx.shadowBlur = 0;
+    ctx.restore();
+  }
   function relColor(rel, cap) { let c = '#eef1ff'; for (let i = 1; i <= cap; i++) if (rel >= STOP[i] - 2) c = SS.TIERS[i].color; return c; }
 
   function updateFlight(dt, w, h, s) {
@@ -366,10 +540,22 @@
       thrust = u < 1 ? 1 - 0.7 * u : 0.18;
       if (!f.fired.launch) { f.fired.launch = 1; f.sfx && f.sfx('launch', f.FLIGHT + 0.4); }
       for (let i = 1; i < f.tier; i++) if (!f.passed.has(i) && rel >= STOP[i]) { f.passed.add(i); flash[i] = 1; R.pop = 1; f.sfx && f.sfx('pass', i); }
-      if (u < 1) R.tilt = Math.sin(t * 3.1) * 0.035 * (1 - u);
+      if (FX.sway) {
+        // a lazy pendulum swing that grows, then calms right down before it lands
+        const env = Math.sin(Math.PI * Math.min(1, u)) * (f.tier === 1 ? 0.55 : 1);
+        const amp = Math.min(w * 0.17, 74 * s) * (SS.calm ? 0.35 : 1);
+        const ph = (t - f.IGNITE) * f.swayW + f.swayP;
+        const nx = amp * env * Math.sin(ph);
+        const vx = dt > 0 ? (nx - f.sx) / dt : 0;
+        f.sx = nx;
+        R.tilt += (clamp(vx * 0.0021, -0.3, 0.3) - R.tilt) * Math.min(1, dt * 8);
+      } else if (u < 1) R.tilt = Math.sin(t * 3.1) * 0.035 * (1 - u);
+      // the target line throbs as you close in on a rare one
+      if (f.deep && u > 0.72 && u < 1) flash[f.tier] = Math.max(flash[f.tier], ((u - 0.72) / 0.28) * (0.55 + 0.45 * Math.sin(t * 13)));
       if (u >= 1 && f.landedAt === null) {
         f.landedAt = t; R.pop = 1; lit[f.tier] = true; flash[f.tier] = 1; ring = 1;
         if (f.tier === MAXT) whiteout = 0.85;
+        if (FX.rare && f.deep) f.kick = f.tier === MAXT ? 1 : 0.6;
         const mid = R.alt + 38 * s;
         A.burst(parts, w / 2, mid, T.color, f.tier === MAXT ? 140 : 40 + f.tier * 10, f.tier === MAXT ? 420 : 260, { ppa: 1 }, s);
         if (f.tier === MAXT) { A.burst(parts, w / 2, mid, '#ffe08a', 80, 300, { ppa: 1 }, s); A.burst(parts, w / 2, mid, '#ff5e9a', 60, 360, { ppa: 1 }, s); }
@@ -399,6 +585,8 @@
         }
       }
     }
+    if (f.landedAt !== null && f.sx) f.sx *= Math.pow(0.02, dt);
+    if (f.kick) f.kick = Math.max(0, f.kick - dt * 2.2);
     let drawAlt = R.alt;
     if (f.landedAt !== null && f.tier > 0) {
       drawAlt = R.alt + A.settle(t - f.landedAt, 34);
@@ -415,15 +603,18 @@
     }
     // pill appears once the answer chip has flown in
     if (f.answer && t >= f.pillAt && !f.pillShown) { f.pillShown = true; R.answer = f.answer; R.pop = 1; }
-    R.pillColor = f.tier === 0 ? (f.landedAt !== null ? T.color : '#eef1ff') : relColor(drawAlt - f.base, f.tier);
+    // the tag wears its final rarity colour from the moment you lock in (set TAG_COLOR_FROM_START false to have it change colour as it climbs)
+    R.pillColor = TAG_COLOR_FROM_START ? T.color : (f.tier === 0 ? (f.landedAt !== null ? T.color : '#eef1ff') : relColor(drawAlt - f.base, f.tier));
     R.pillLit = f.landedAt !== null;
     // contrail
     if (f.tier > 0 && t > f.IGNITE && f.landedAt === null) {
-      f.trail += dt * 70;
+      f.trail += dt * (FX.trail ? 95 : 70);
+      const sx = f.sx || 0, long = FX.trail ? f.FLIGHT + 3 : 2.6;
       while (f.trail >= 1) {
         f.trail--;
-        const c = relColor(R.alt - f.base, f.tier);
-        parts.add({ kind: 'spark', x: w / 2 + (Math.random() - 0.5) * 6, a: R.alt - 6 - Math.random() * 14, vx: (Math.random() - 0.5) * 8, va: 0, life: 2.6 + Math.random() * 1.6, size: 1.2 + Math.random() * 1.8, drag: 0.99, color: Math.random() < 0.5 ? c : '#ffffff' });
+        const c = TAG_COLOR_FROM_START ? T.color : relColor(R.alt - f.base, f.tier);
+        parts.add({ kind: 'spark', x: w / 2 + sx + (Math.random() - 0.5) * 6, a: R.alt - 6 - Math.random() * 14, vx: (Math.random() - 0.5) * 8, va: 0, life: long + Math.random() * 1.6, size: 1.2 + Math.random() * 1.8, drag: 0.99, color: Math.random() < 0.5 ? c : '#ffffff' });
+        if (FX.trail && Math.random() < 0.16) parts.add({ kind: 'ring', x: w / 2 + sx + (Math.random() - 0.5) * 18, a: R.alt - 10 - Math.random() * 24, vx: (Math.random() - 0.5) * 10, va: 6 + Math.random() * 10, life: long + Math.random() * 2, size: 1.5 + Math.random() * 3, drag: 0.995, alpha: 0.75, color: Math.random() < 0.6 ? '#dfe7ff' : c });
       }
     }
     return { drawAlt, thrust, shake, vel: dt > 0 ? (R.alt - prev) / dt : 0 };
@@ -442,7 +633,7 @@
       if (on || f > 0.05) { ctx.shadowColor = T.color; ctx.shadowBlur = 12 + f * 16; }
       ctx.beginPath(); ctx.moveTo(v.w * 0.05, y); ctx.lineTo(v.w * 0.95, y); ctx.stroke();
       ctx.setLineDash([]); ctx.shadowBlur = 0;
-      ctx.font = `400 ${v.w < 520 ? 14 : 17}px "VT323", ui-monospace, monospace`;
+      ctx.font = `400 ${Math.round((v.w < 520 ? 14 : 17) * SS.font.monoK)}px ${SS.font.mono}`;
       ctx.textAlign = 'right'; ctx.textBaseline = 'bottom';
       ctx.fillStyle = A.rgba(c, on ? 1 : 0.6 + f * 0.4);
       ctx.fillText(`${T.name} · ${T.points}`, v.w * 0.95, y - 5);
@@ -652,7 +843,12 @@
     // stage
     ctx.clearRect(0, 0, w, h);
     const v = { w, h, k, ppa: 1, y: (a) => ay - (a - cam) };
-    const rx = w / 2 + shake, ry = v.y(drawAlt);
+    const kick = F && F.kick && !SS.calm ? F.kick * F.kick * 9 * s : 0;
+    const rx = w / 2 + (F ? F.sx || 0 : 0) + (SS.calm ? shake * 0.15 : shake) + (Math.random() - 0.5) * kick;
+    const ry = v.y(drawAlt) + (Math.random() - 0.5) * kick;
+    // the answer tag hangs back a moment as the rocket swings, then catches up
+    if (tagX == null || !R.visible || Math.abs(tagX - rx) > w) tagX = rx;
+    tagX += (rx - tagX) * Math.min(1, dt * 5.5);
     if (R.visible && thrust > 0.02) A.emitExhaust(parts, rx, drawAlt, vel, thrust, dt, v, s);
     parts.update(dt);
     for (let i = 0; i <= MAXT; i++) flash[i] = Math.max(0, flash[i] - dt * 1.6);
@@ -663,7 +859,12 @@
     beat = Math.max(0, beat - dt * 4);
     R.pillA += ((R.answer ? 1 : 0) - R.pillA) * Math.min(1, dt * 6);
 
-    if (linesA > 0.01) drawLines(ctx, v, linesBase, linesA);
+    if (FX.dust && (R.visible || view.tour)) drawDust(ctx, v, cam, F && F.landedAt === null ? vel : (view.tour ? 55 : 0));
+    if (linesA > 0.01) {
+      drawLines(ctx, v, linesBase, linesA);
+      if (FX.facts) drawFacts(ctx, v, linesBase, linesA);
+      if (FX.ruler && R.visible) drawRuler(ctx, v, linesBase, linesA, drawAlt, !!(F && F.landedAt === null));
+    }
     parts.draw(ctx, v);
 
     // speed lines while climbing fast
@@ -684,7 +885,7 @@
       ctx.beginPath(); ctx.arc(rx, ry - 36 * s, (1 - ring) * 160 * s + 20, 0, TAU); ctx.stroke(); ctx.restore();
     }
     if (R.visible) {
-      A.drawRocket(ctx, rx, ry, s, { thrust, accent: R.color, tilt: R.tilt });
+      A.drawRocket(ctx, rx, ry, s, { thrust, accent: R.color, tilt: R.tilt, skin: SS.skin });
       // altimeter callout: which level of the sky the rocket is in right now
       const z = zoneAt(drawAlt);
       if (z !== zoneName) { if (zoneName) zoneFlash = 1; zoneName = z; }
@@ -694,7 +895,7 @@
       const tx = rx - 30 * s, ty = ry - 52 * s;
       ctx.save();
       ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
-      ctx.font = `400 ${fs}px "VT323", ui-monospace, monospace`;
+      ctx.font = `400 ${Math.round(fs * SS.font.monoK)}px ${SS.font.mono}`;
       ctx.globalAlpha = 0.62 + zoneFlash * 0.38;
       ctx.fillStyle = zoneFlash > 0.05 ? '#ffe08a' : '#cfd6ff';
       if (zoneFlash > 0.05) { ctx.shadowColor = '#ffe08a'; ctx.shadowBlur = 10 * zoneFlash; }
@@ -702,8 +903,8 @@
       ctx.shadowBlur = 0;
       ctx.globalAlpha = 0.5;
       ctx.fillStyle = '#cfd6ff';
-      ctx.font = `400 ${Math.round(fs * 0.85)}px "VT323", ui-monospace, monospace`;
-      ctx.fillText(`ALT ${Math.max(0, Math.round(drawAlt)).toLocaleString('en-US')}`, tx, ty + fs * 0.95);
+      ctx.font = `400 ${Math.round(fs * 0.85 * SS.font.monoK)}px ${SS.font.mono}`;
+      ctx.fillText(F && F.tier > 0 && FX.ruler ? fmtKm(kmAt(drawAlt - F.base)) : `ALT ${Math.max(0, Math.round(drawAlt)).toLocaleString('en-US')}`, tx, ty + fs * 0.95);
       ctx.restore();
     }
 
@@ -722,13 +923,16 @@
 
     if (R.visible && R.answer && R.pillA > 0.02) {
       ctx.globalAlpha = R.pillA;
-      A.drawPill(ctx, rx, ry - 80 * s - 10, R.answer.toUpperCase(), R.pillColor, {
+      const lag = FX.sway ? clamp((tagX - rx) * 0.006, -0.28, 0.28) : 0;
+      A.drawPill(ctx, FX.sway ? tagX : rx, ry - 80 * s - 10, R.answer.toUpperCase(), R.pillColor, {
         size: Math.round(17 * k), lit: R.pillLit, tint: R.pillColor !== '#eef1ff',
-        glow: R.pillLit ? 22 : R.pop * 18, maxW: w - 24, scale: 1 + R.pop * 0.22, tilt: R.tilt * 0.8,
+        glow: R.pillLit ? 22 : R.pop * 18, maxW: w - 24, scale: 1 + R.pop * 0.22, tilt: R.tilt * 0.8 - lag,
       });
       ctx.globalAlpha = 1;
     }
     if (dk > 0.01) A.deepCut(ctx, w, h, rx, ry - 60 * s, dk, beat, tint, tintColor);
+    // (above the vignette, so the rare-landing rays and title shine through it)
+    if (FX.rare && F && F.deep && F.landedAt !== null) drawRare(ctx, w, h, rx, ry - 40 * s, F, (performance.now() - F.t0) / 1000, s);
     if (whiteout > 0) { ctx.fillStyle = `rgba(255,240,220,${whiteout * 0.6})`; ctx.fillRect(0, 0, w, h); }
   }
   requestAnimationFrame(frame);
@@ -790,6 +994,7 @@
         SUSPENSE: deep ? 1.9 : 1.4,
         answer: o.answer || '', pillAt: (o.pillDelay || 0) / 1000, pillShown: false,
         sfx: o.sfx, onLand: o.onLand, landedAt: null, passed: new Set(), fired: {}, trail: 0,
+        sx: 0, kick: 0, swayW: 2.3 + Math.random() * 0.5, swayP: Math.random() < 0.5 ? 0 : Math.PI,
       };
       const mine = F;
       return { stop() { if (mine) { mine.onLand = null; } } };

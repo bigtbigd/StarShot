@@ -116,6 +116,21 @@ function matchAnswer(index, text) {
     const h = index.map.get(best);
     return { kind: 'fuzzy', canonical: h.canonical, tier: h.tier };
   }
+  // long words get one more slip when the start matches ("tessine" -> Tennessine).
+  // Only ever a suggestion: the player still has to confirm it.
+  if (n.length >= 6) {
+    const loose = max + 1;
+    let b2 = null, d2 = Infinity;
+    for (const k of index.keys) {
+      if (k.slice(0, 2) !== n.slice(0, 2) || Math.abs(k.length - n.length) > loose) continue;
+      const d = distance(n, k);
+      if (d < d2) { d2 = d; b2 = k; }
+    }
+    if (b2 !== null && d2 <= loose) {
+      const h = index.map.get(b2);
+      return { kind: 'fuzzy', canonical: h.canonical, tier: h.tier };
+    }
+  }
   return { kind: 'unknown' };
 }
 

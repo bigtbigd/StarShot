@@ -33,17 +33,32 @@ Running it by hand works too: `node server.js` in this folder.
    - on the Host screen, all the rockets launch side by side once everyone has answered
    - the leaderboard follows
    - whoever runs the game presses **ASCEND** (or Enter) to go to the next prompt. Otherwise it moves on by itself after a few seconds
-5. After the last prompt you get a podium, a flight chart of your mission, and a **Copy result** button with an emoji summary to share.
+5. After the last prompt you get a podium, a flight chart of your mission, a 📖 answer book for every prompt (all the answers, by altitude, with a search box), and a **Share result** button (the share sheet on phones, otherwise it copies an emoji summary).
 
-Every game deals a fresh random set of prompts. Each device remembers which prompts it has played (in the browser), and new games pick ones it hasn't seen first. Only after all 78 prompts are used do the oldest ones come back.
+Every game deals a fresh random set of prompts. Each device remembers which prompts it has played (in the browser), and new games pick ones it hasn't seen first. Only after all 92 prompts are used do the oldest ones come back.
 
 The title screen has one big **▲ Begin ascent ▲** button. **Party mode** (the card above it, or Join / Host in the corner) opens a separate screen to join with a PIN or host a room. Under the button: your ascent number and best score on this device.
 
-The **☰** button in the top-left corner is always there. On the title screen it opens the main menu (Daily ascent, Party mode, Join with PIN, Host a room, How to play, Sound, plus your stats). During a game it opens Resume, Sound, How to play and a way out. Players get **Leave game**, solo players **Quit to main menu**, and the host **End game for everyone**, which needs a second tap. The game clock keeps running while the menu is open.
+The **☰** button in the top-left corner is always there. On the title screen it opens the main menu (Begin ascent, Star Party, Daily Challenge, Unlimited, Themed packs, Party mode, Join with PIN, Host a room, My Starshot, Trophies, Settings, Fonts, How to play, Sound). During a game it opens Resume, Sound, How to play and a way out. Players get **Leave game**, solo players **Quit to main menu**, and the host **End game for everyone**, which needs a second tap. The game clock keeps running while the menu is open.
 
 **Begin ascent** starts a fresh set for one player. Solo skips the leaderboard: press **ASCEND** after each result to go straight to the next prompt.
 
 Rare answers (Deep space and Supernova) get the full treatment: the screen closes in around your rocket with a heavy vignette, cinema bars and film grain, a heartbeat thumps as it slows for the final climb, and it lands with a deep boom.
+
+## More ways to play
+
+Each of these lives in its own file (listed in brackets), so any one can be taken out without touching the rest.
+
+- **Star Party** (`public/js/starparty.js`, `game/bots.js`): a live public room anyone can drop into from the title screen. A new round starts every ~40 seconds while someone is there, and CPU pilots fill the room up to 5 so it never feels empty. The standings show a crowd report with everyone's answer.
+- **Daily Challenge** (`public/js/modes.js`): the same 7 prompts for everyone today (a new set at midnight UTC). Your day streak is saved.
+- **Unlimited** (`public/js/modes.js`): endless prompts, 20 seconds each, on 3 fuel cells. Below Low Orbit (or no answer) burns a cell, Deep Space or Supernova refuels one, and the run ends when the tank is empty.
+- **Themed packs** (`public/js/modes.js`, `game/packs.js`): 7 prompts from one topic: Outer Space, Snack Attack, World Atlas, Science Lab, Wild Things, Arts & Culture, Game Night, Everyday Stuff.
+- **2× booster** (`public/js/boost.js`): arm it before you launch and that prompt scores double. One per game; in the Star Party and Unlimited it recharges every 5 rounds.
+- **Emoji reactions** (`public/js/reactions.js`): in any room with other people, tap the 😀 button to send 🚀🔥😂🤯👏😱💀🌟. Reactions float up on every screen in the room, including the big host screen.
+- **My Starshot** (`public/js/profile.js`): the LV chip in the top-right corner. XP and levels with rank titles, lifetime stats, the altitudes you've reached, your last 15 flights (each with its answer book), and 26 trophies. Levels and trophies unlock 9 rocket skins.
+- **Settings and the Font lab** (`public/js/prefs.js`, `public/js/settings-ui.js`): 18 font styles (about 50 fonts) or mix your own, calm motion, music, vibration, your rocket's colour and skin, and your pilot name.
+
+All their styles are in `public/css/features.css`. Everything is saved in the browser on this device.
 
 ### Typos and odd answers
 
@@ -68,12 +83,13 @@ Room bonuses and penalties:
 - **Shared answers:** if several people say the same thing, each gets the points ÷ (1 + 0.5 × the number of others who said it).
 - **Lone answer:** in rooms of 3+, an answer nobody else gave earns +5.
 - **Streak:** Moonshot or higher on consecutive prompts earns +5, +10, +15, up to +20.
+- **2× booster:** doubles everything that prompt earned (a misfire is still 0).
 
 The altitude lists are my own estimates of which answers are common and which are rare. They aren't taken from real survey data, so adjust them if the results feel off.
 
 ## Add or edit prompts
 
-Edit `game/prompts.js` or `game/prompts-more.js` (both are loaded). Each prompt looks like this:
+Edit `game/prompts.js`, `game/prompts-more.js` or `game/prompts-extra.js` (all three are loaded). To put a new prompt in a themed pack, add its id to `game/packs.js`. Each prompt looks like this:
 
 ```js
 { id: 'fruit', text: 'Name a fruit', tiers: [
@@ -96,5 +112,6 @@ Restart the server after editing.
 
 - `server.js`: game server (rooms, timers, scoring). No packages to install.
 - `game/match.js`: answer matching and typo suggestions.
-- `game/prompts.js` and `game/prompts-more.js`: the prompt lists (78 prompts).
-- `public/`: everything the browser loads (`css/style.css`, `js/app.js` screens, `js/world.js` the sky world and your rocket's flight, `js/scene.js` big-screen launches and art helpers, `js/sfx.js` sound effects).
+- `game/prompts.js`, `game/prompts-more.js`, `game/prompts-extra.js`: the prompt lists (92 prompts). `game/supernova.js`: each prompt's Supernova.
+- `game/packs.js`: the themed packs. `game/bots.js`: the Star Party's CPU pilots.
+- `public/`: everything the browser loads (`css/style.css`, `js/app.js` screens, `js/world.js` the sky world and your rocket's flight, `js/scene.js` big-screen launches and art helpers, `js/sfx.js` sound effects, and the feature files listed under *More ways to play*).

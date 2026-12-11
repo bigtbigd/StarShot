@@ -61,10 +61,19 @@
     return s;
   }
   const myColor = (v) => (v.me ? pc(v.me.color) : null);
+  // my rocket's colour outside a room: the one picked in Settings, else classic red
+  const homeColor = () => { const c = SS.prefs ? SS.prefs.get().color : null; return c == null ? '#ff5e7a' : pc(c); };
+  const prefColor = () => (SS.prefs ? SS.prefs.get().color : null);
   // where the world should sit for this state (the camera glides there; it never cuts)
   function placeWorld(v) {
     if (v.isScreen) return SS.world.show({ alt: 0, rocket: null, bottom: 26, frac: v.phase === 'reveal' ? 0.1 : null });
     const rocket = myColor(v);
+    // Star Party: every round launches from the pad; the standings show where this one landed
+    if (v.live) {
+      const r = v.myResult;
+      const landed = v.phase === 'board' && r && r.status !== 'none' ? gain(r.tier | 0) : 0;
+      return SS.world.show({ alt: landed, rocket, bottom: v.phase === 'board' ? 70 : v.phase === 'lobby' ? 44 : 150 });
+    }
     switch (v.phase) {
       case 'lobby': return SS.world.show({ alt: 0, rocket, bottom: 44 });
       case 'question':
@@ -151,33 +160,43 @@
     menuBtn.setAttribute('aria-expanded', 'false');
   }
   const tile = (id, ico, label, cls = '') => `<button type="button" class="tile ${cls}" id="${id}"><span class="tile-ico" aria-hidden="true">${ico}</span><span class="tile-label">${label}</span></button>`;
+  // tiles that feature files add to the menu: { where: 'play' | 'more' | 'pause', id, ico, label, cls, run }
+  SS.menuTiles = SS.menuTiles || [];
+  const val = (x) => (typeof x === 'function' ? x() : x);
+  const extraTiles = (where) => SS.menuTiles.filter((t) => t.where === where && (!t.when || t.when())).map((t) => tile(t.id, val(t.ico), val(t.label), val(t.cls) || '')).join('');
   const section = (name) => `<div class="sheet-sec"><span>${name}</span></div>`;
 
-  function openSheet(kind) {
+  function openSheet(kind, arg) {
     const inGame = !!(session && V);
     if (!kind) kind = inGame ? 'pause' : 'main';
-    let body = '', title = 'Menu';
+    openSheet.arg = arg;
+    openSheet.kind = kind;
+    let body = '', title = 'Menu', extra = null;
     if (kind === 'main') {
       const st = stats.get();
       body = section('Blast off') + `<div class="tiles">
-          ${tile('tAscent', SS.rocketSVG('#ff5e7a', true, 'tile-rocket'), 'Daily ascent', 'hot')}
+          ${tile('tAscent', SS.rocketSVG(homeColor(), true, 'tile-rocket', SS.skin), 'Begin ascent', 'hot')}
+          ${extraTiles('play')}
           ${tile('tParty', ICON.party, 'Party mode')}
           ${tile('tJoin', ICON.keypad, 'Join with PIN')}
           ${tile('tHost', ICON.screen, 'Host a room')}
         </div>` + section('Mission control') + `<div class="tiles">
+          ${extraTiles('more')}
           ${tile('tHow', '?', 'How to play')}
           ${tile('tSound', SS.sfx.muted ? '🔇' : '🔊', SS.sfx.muted ? 'Sound off' : 'Sound on')}
         </div>
         <div class="sheet-stats"><span>Ascents flown <b>${st.played}</b></span><span>Best score <b>${st.best}</b></span></div>`;
     } else if (kind === 'pause') {
       const solo = V.mode !== 'screen' && V.players.length <= 1;
-      const exit = !V.isHost ? ['Leave game', 'You can rejoin with the PIN.']
-        : solo ? ['Quit to main menu', ''] : ['End game for everyone', 'Closes the room for the whole crew.'];
+      const exit = V.live ? ['Leave the party', 'Drop back in any time from the title screen.']
+        : !V.isHost ? ['Leave game', 'You can rejoin with the PIN.']
+          : solo ? ['Quit to main menu', ''] : ['End game for everyone', 'Closes the room for the whole crew.'];
       title = 'Menu';
-      body = section(`Room ${esc(V.code)}`) + `<div class="tiles">
+      body = section(V.live ? 'Star Party' : `Room ${esc(V.code)}`) + `<div class="tiles">
           ${tile('tResume', '▶', 'Resume', 'hot')}
           ${tile('tSound', SS.sfx.muted ? '🔇' : '🔊', SS.sfx.muted ? 'Sound off' : 'Sound on')}
           ${tile('tHow', '?', 'How to play')}
+          ${extraTiles('pause')}
           ${tile('tExit', '⏏', exit[0], 'danger')}
         </div>${exit[1] ? `<div class="sheet-note">${exit[1]}</div>` : ''}`;
     } else if (kind === 'join') {
@@ -190,6 +209,12 @@
           <input class="field" id="sName" maxlength="16" placeholder="Your name" value="${esc(localStorage.getItem('starshot.name') || '')}" aria-label="Your name">
           <button class="btn btn-launch btn-big btn-block" type="submit">Join ▶</button>
         </form>`;
+    } else if (SS.sheets && SS.sheets[kind]) {
+      // sheets added by feature files (settings, fonts, profile, trophies, …)
+      const def = SS.sheets[kind]({ inGame, V, arg: openSheet.arg }) || {};
+      title = def.title || title;
+      body = def.body || '';
+      extra = def;
     } else if (kind === 'how') {
       title = 'How to play';
       body = `<ol class="how-list">
@@ -197,16 +222,25 @@
           <li>Type an answer in <b>25 seconds</b>. The rarer it is, the higher your rocket flies.</li>
           <li>Every prompt has <b>one Supernova</b>: the answer almost nobody thinks of.</li>
           <li>In a party, matching someone else's answer costs a little. Answering alone earns +5.</li>
+          <li>Arm the <b>⚡ 2× booster</b> before you launch and that prompt scores double. One per game.</li>
         </ol>
+        ${section('More ways to fly')}
+        <ul class="how-modes">
+          <li><b>Daily</b> · the same 7 prompts for everyone today. Keep your streak going.</li>
+          <li><b>Unlimited</b> · endless prompts on 3 fuel cells. Deep Space refuels.</li>
+          <li><b>Packs</b> · seven prompts from one topic, from Outer Space to Snack Attack.</li>
+          <li><b>Star Party</b> · a live room anyone can drop into. CPU pilots fill the empty seats.</li>
+        </ul>
         ${section('Altitudes')}
         <div class="how-tiers">${[1, 2, 3, 4, 5, 6].map((i) => `<div class="tier-chip t${i}"><span class="tier-dot"></span>${T[i].name}<span class="pts">${T[i].points}</span></div>`).join('')}
           <div class="tier-chip t0"><span class="tier-dot"></span>Misfire<span class="pts">0</span></div></div>
         <button class="btn btn-launch btn-block" id="tGotIt" type="button">Got it</button>`;
     }
     sheet.innerHTML = `
-      <div class="sheet-card" role="dialog" aria-modal="true" aria-label="${title}">
+      <div class="sheet-card ${extra && extra.wide ? 'wide' : ''} sheet-${esc(kind)}" role="dialog" aria-modal="true" aria-label="${esc(title)}">
         <div class="sheet-top">
-          <div><div class="sheet-kicker">STARSHOT</div><h2 class="sheet-title">${title}</h2></div>
+          ${extra && extra.back ? `<button type="button" class="sheet-back" id="tBack" aria-label="Back">←</button>` : ''}
+          <div><div class="sheet-kicker">STARSHOT</div><h2 class="sheet-title">${esc(title)}</h2></div>
           <button type="button" class="sheet-x" id="tClose" aria-label="Close">✕</button>
         </div>
         ${body}
@@ -214,13 +248,15 @@
       </div>`;
     sheet.hidden = false;
     menuBtn.setAttribute('aria-expanded', 'true');
+    if (extra && extra.back) $('#tBack').onclick = () => { SS.sfx.click(); openSheet(extra.back); };
+    if (extra && extra.wire) extra.wire($('.sheet-card', sheet));
     const on = (id, fn) => { const el = $('#' + id); if (el) el.onclick = fn; };
     on('tClose', () => { SS.sfx.click(); closeSheet(); });
     on('tGotIt', () => { SS.sfx.click(); closeSheet(); });
     on('tResume', () => { SS.sfx.click(); closeSheet(); });
     on('tHow', () => { SS.sfx.click(); openSheet('how'); });
     on('tSound', () => { muteBtn.onclick(); paintMute(); openSheet(kind); });
-    on('tAscent', startAscent);
+    on('tAscent', () => startAscent());
     on('tParty', () => { SS.sfx.click(); closeSheet(); showParty(); });
     on('tJoin', () => { SS.sfx.click(); openSheet('join'); });
     const sj = $('#sheetJoin');
@@ -230,6 +266,7 @@
       sj.onsubmit = (e) => { e.preventDefault(); joinRoom(sp, sn); };
     }
     on('tHost', () => { SS.sfx.click(); closeSheet(); showCreate(); });
+    for (const t of SS.menuTiles) on(t.id, () => { SS.sfx.click(); t.run(); });
     on('tExit', async () => {
       const ex = $('#tExit');
       const solo = V.mode !== 'screen' && V.players.length <= 1;
@@ -275,6 +312,10 @@
       onState(v);
     };
     es.addEventListener('bye', (e) => leaveLocal(e.data || 'You left the game.'));
+    // extra events for the feature files (reactions, …)
+    for (const [ev, fn] of Object.entries(SS.sseHooks || {})) {
+      es.addEventListener(ev, (e) => { let d; try { d = JSON.parse(e.data); } catch (_) { return; } try { fn(d); } catch (err) { console.error(err); } });
+    }
     es.onerror = async () => {
       fails++;
       if (!session || (es && es.readyState !== 2 && fails < 2)) return;
@@ -293,6 +334,7 @@
     if (es) { es.close(); es = null; }
     store.clear();
     session = null; V = null; sig = '';
+    runStateHooks(null);
     paintChrome();
     SS.sfx.music.stop();
     if (msg) toast(msg);
@@ -310,9 +352,11 @@
     return parts.join('|');
   }
 
+  const runStateHooks = (v) => { for (const fn of SS.stateHooks || []) { try { fn(v); } catch (err) { console.error(err); } } };
   function onState(v) {
     const prev = V;
     V = v;
+    runStateHooks(v);
     if (v.promptId && (!prev || prev.promptId !== v.promptId)) seen.add(v.promptId);
     if (!prev) paintChrome();
     const s = signature(v);
@@ -344,7 +388,7 @@
     if (!(v.phase === 'lobby' && v.isScreen)) SS.sfx.music.stop();
     window.scrollTo(0, 0);
     switch (v.phase) {
-      case 'lobby': return v.isHost ? renderHostLobby(v) : renderPlayerLobby(v);
+      case 'lobby': return v.live ? renderLiveLobby(v) : v.isHost ? renderHostLobby(v) : renderPlayerLobby(v);
       case 'question': return v.isScreen ? renderScreenQuestion(v) : renderPlayerQuestion(v);
       case 'reveal': return v.isScreen ? renderScreenReveal(v) : renderPlayerReveal(v);
       case 'board': return renderBoard(v, prev);
@@ -354,9 +398,11 @@
   }
 
   function update(v) {
+    const ho = $('#hudOnline');
+    if (ho && v.live) ho.textContent = v.online;
     if (isLive(v)) return liveUpdate(v);
     switch (v.phase) {
-      case 'lobby': return updateLobby(v, false);
+      case 'lobby': return v.live ? updateLiveLobby(v) : updateLobby(v, false);
       case 'question': return updateQuestion(v);
       case 'reveal': return updateReveal(v);
       default: return undefined;
@@ -364,10 +410,17 @@
   }
 
   /* --------------------------------------------------------- shared UI */
-  const tierKey = (v, i) => `${v.code}:${v.round}:${i}`;
+  // a key for one prompt of one game (Star Party rounds are numbered by liveNo)
+  const tierKey = (v, i) => (v.live ? `${v.code}:L${v.liveNo}` : `${v.code}:${v.round}:${i}`);
+  const promptLabel = (v) => (v.live ? `Round ${v.liveNo}` : (SS.modes && SS.modes.label(v)) || `Prompt ${v.idx + 1} of ${v.total}`);
+  // is this the run's last prompt? (Unlimited ends when the fuel runs out)
+  const isLastPrompt = (v) => { const m = SS.modes && SS.modes.isLast(v); return m != null ? m : v.idx >= v.total - 1; };
   function recordTier(v, tier) { myTiers[tierKey(v, v.idx)] = tier; }
 
   function pips(v) {
+    const mp = SS.modes && SS.modes.pips(v);
+    if (mp) return mp;
+    if (v.live) return `<div class="pips-wrap live"><div class="live-badge"><i class="live-dot"></i>STAR PARTY</div><div class="pips-label">ROUND ${v.liveNo}</div></div>`;
     let h = '';
     for (let i = 0; i < v.total; i++) {
       let cls = '';
@@ -383,7 +436,9 @@
   function hud(v, scoreOverride) {
     const score = scoreOverride != null ? scoreOverride : v.me ? v.me.score : 0;
     return `<header class="hud">
-      <div class="hud-box"><span class="hud-label">PIN</span><span class="hud-val blue">${esc(v.code)}</span></div>
+      ${v.live
+        ? `<div class="hud-box"><span class="hud-label">ONLINE</span><span class="hud-val blue" id="hudOnline">${v.online}</span></div>`
+        : `<div class="hud-box"><span class="hud-label">PIN</span><span class="hud-val blue">${esc(v.code)}</span></div>`}
       ${pips(v)}
       <div class="hud-box right"><span class="hud-label">SCORE</span><span class="hud-val" id="hudScore">${score}</span></div>
     </header>`;
@@ -424,6 +479,7 @@
     const st = stats.get();
     app.innerHTML = `
     <div class="screen home">
+      ${homeSlot('corner')}
       <div class="title-block">
         <h1 class="logo">STAR<span class="shot">SHOT</span><span class="star">✦</span></h1>
         <div class="subtitle">THE DAILY ASCENT</div>
@@ -432,28 +488,39 @@
       ${altitudeChart()}
       <div class="home-actions">
         <button class="how-link" id="howLink" type="button">▸ How to play</button>
-        <button class="party-card" id="goParty" type="button">
-          <span class="party-tag">With friends</span>
-          <span class="party-ico" aria-hidden="true">${ICON.party}</span>
-          <span class="party-name">Party mode</span>
-          <span class="party-sub">host or join a room</span>
-        </button>
+        <div class="home-cards2 ${homeSlot('cards') ? 'two' : ''}">
+          ${homeSlot('cards')}
+          <button class="party-card" id="goParty" type="button">
+            <span class="party-tag">With friends</span>
+            <span class="party-ico" aria-hidden="true">${ICON.party}</span>
+            <span class="party-name">Party mode</span>
+            <span class="party-sub">host or join a room</span>
+          </button>
+        </div>
         <button class="ascent-btn" id="goAscent" type="button"><span aria-hidden="true">▲</span> Begin ascent <span aria-hidden="true">▲</span></button>
+        ${homeSlot('modes')}
         <div class="home-foot">
           <span class="ascent-no">ASCENT #${st.played + 1}${st.best ? ` · BEST ${st.best}` : ''}</span>
           <span class="foot-links">
+            <button type="button" id="footHow" class="foot-how">How to play</button>
             <button type="button" id="footJoin">Join ${ICON.keypad}</button>
             <button type="button" id="footHost">Host ${ICON.screen}</button>
           </span>
         </div>
       </div>
     </div>`;
-    $('#goAscent').onclick = startAscent;
+    $('#goAscent').onclick = () => startAscent();
     $('#goParty').onclick = () => { SS.sfx.click(); showParty(); };
     $('#footJoin').onclick = () => { SS.sfx.click(); openSheet('join'); };
     $('#footHost').onclick = () => { SS.sfx.click(); showCreate(); };
     $('#howLink').onclick = () => { SS.sfx.click(); openSheet('how'); };
+    $('#footHow').onclick = () => { SS.sfx.click(); openSheet('how'); };
+    for (const s of SS.homeSlots) if (s.wire) s.wire();
   }
+
+  // bits of the title screen that feature files add: { where: 'cards' | 'modes' | 'corner', html(), wire() }
+  SS.homeSlots = SS.homeSlots || [];
+  function homeSlot(where) { return SS.homeSlots.filter((s) => s.where === where).map((s) => s.html()).join(''); }
 
   // the middle of the title screen: a little rocket next to the ladder of altitudes it can reach
   function altitudeChart() {
@@ -465,7 +532,7 @@
         <span class="alt-pts">${T[i].points}</span>
       </div>`).join('');
     return `<div class="alt-chart" aria-label="Altitudes and points">
-      <div class="alt-rocket">${SS.rocketSVG('#ff5e7a', true, 'alt-rocket-svg')}<span class="alt-pad"></span></div>
+      <div class="alt-rocket">${SS.rocketSVG(homeColor(), true, 'alt-rocket-svg', SS.skin)}<span class="alt-pad"></span></div>
       <div class="alt-rows"><div class="alt-head">Altitude · points</div>${rows}
         <div class="alt-row t0 misfire"><span class="alt-ico"></span><span class="alt-name">Misfire</span><span class="alt-dots"></span><span class="alt-pts">0</span></div>
       </div>
@@ -479,7 +546,7 @@
     if (!nameVal) { shake(nmEl); nmEl.focus(); return toast('Pick a name'); }
     localStorage.setItem('starshot.name', nameVal);
     try {
-      const r = await api('join', { code, name: nameVal });
+      const r = await api('join', { code, name: nameVal, color: prefColor() });
       closeSheet();
       session = { code: r.code, pid: r.pid, token: r.token };
       store.set(session);
@@ -497,11 +564,21 @@
   }
 
   // one tap: a solo run of 7 prompts this device hasn't played
-  function startAscent() {
+  // (opts can pick another kind of run: { kind: 'daily' | 'unlimited' | 'pack', pack })
+  function startAscent(opts) {
     SS.sfx.go();
     closeSheet();
     const name = localStorage.getItem('starshot.name') || 'You';
-    createRoom({ mode: 'all', name, seconds: 25, count: 7, set: 'random' }, true);
+    const o = opts && typeof opts === 'object' && !(opts instanceof Event) ? opts : {};
+    createRoom({ mode: 'all', name, seconds: 25, count: 7, set: 'random', ...o }, true);
+  }
+  // the end of a solo run: start another one just like it (same kind, same pack)
+  function flyAgain(v) {
+    if (es) { es.close(); es = null; }
+    store.clear();
+    session = null; V = null; sig = '';
+    const s = (v && v.settings) || {};
+    startAscent(s.kind && s.kind !== 'daily' && s.kind !== 'ascent' ? { kind: s.kind, pack: s.pack } : {});
   }
 
   /* ============================================================= PARTY */
@@ -556,7 +633,7 @@
 
   async function createRoom(opts, autostart) {
     try {
-      const r = await api('create', { ...opts, avoid: seen.list() });
+      const r = await api('create', { ...opts, avoid: seen.list(), color: prefColor() });
       session = { code: r.code, pid: r.pid, token: r.token };
       store.set(session);
       connect();
@@ -719,6 +796,53 @@
     };
   }
 
+  // Star Party between bursts of play: who's here, and when the next round launches
+  function renderLiveLobby(v) {
+    const me = v.me || { name: '?', color: 0 };
+    app.innerHTML = `
+    <div class="screen lobby-player live-lobby">
+      <div class="live-badge big"><i class="live-dot"></i>STAR PARTY</div>
+      <h1>Drop-in launch party</h1>
+      <p class="live-sub">Everyone online gets the same prompt. Match nobody and fly highest. New round every ~40 seconds.</p>
+      <div class="crew-pill you-pill c${me.color % 8}">${SS.rocketSVG(pc(me.color), false, 'pill-rocket', SS.skin)}<span>${esc(me.name)}</span></div>
+      <div class="waiting-text" id="liveWait"></div>
+      <div class="crew-grid live-crew" id="liveCrew"></div>
+      <button class="btn btn-ghost btn-sm" id="leaveBtn" type="button">Leave the party</button>
+    </div>`;
+    updateLiveLobby(v);
+    $('#leaveBtn').onclick = async () => {
+      try { await api('leave', creds()); } catch (_) { /* gone anyway */ }
+      leaveLocal('See you at the next party!');
+    };
+  }
+  function updateLiveLobby(v) {
+    const w = $('#liveWait');
+    if (w) {
+      w.innerHTML = v.phaseEndsAt
+        ? `First prompt in <b data-count data-until="${v.phaseEndsAt}">${Math.max(0, Math.ceil((v.phaseEndsAt - now()) / 1000))}</b>s`
+        : 'Warming up the engines<span class="dots"></span>';
+    }
+    const g = $('#liveCrew');
+    if (g) {
+      g.innerHTML = v.players.filter((p) => (p.connected || p.bot) && !(v.me && p.pid === v.me.pid)).map((p) => `<div class="crew-pill c${p.color % 8} ${p.bot ? 'bot' : ''}">${SS.rocketSVG(pc(p.color), false, 'pill-rocket')}<span>${esc(p.name)}</span>${p.bot ? '<span class="bot-tag">CPU</span>' : ''}</div>`).join('');
+    }
+  }
+
+  // what everyone said this round, rarest first (Star Party and other crews, on the standings screen)
+  function crowdReport(v) {
+    const groups = (v.groups || []).slice(0, 8);
+    if (!groups.length || v.players.length < 2) return '';
+    const mine = v.myResult && v.myResult.answer;
+    return `<div class="panel crowd fade-up">
+      <h3>CROWD REPORT${v.bookNow ? `<button type="button" class="crowd-book" id="crowdBook">${SS.ICONS.book}every answer</button>` : ''}</h3>
+      <div class="crowd-q">${esc(v.promptForAll || '')}</div>
+      ${groups.map((g) => `<div class="crowd-row t${g.tier} ${g.answer === mine ? 'me' : ''}">
+        <span class="cr-dot"></span><span class="cr-ans">${esc(g.answer)}</span>
+        <span class="cr-who">${g.players.length > 1 ? `×${g.players.length}` : esc(g.players[0].name)}</span>
+        <span class="cr-tier">${T[g.tier].name}</span></div>`).join('')}
+    </div>`;
+  }
+
   /* ========================================================== QUESTION */
   // "ascending · the clock starts in 3": typing opens when it hits zero
   function countPill(v) {
@@ -762,7 +886,7 @@
       ${countPill(v)}
       <main class="q-main">
         <div class="panel prompt-card ${intro ? '' : 'pop-in'}" id="promptCard">
-          <div class="eyebrow">Prompt ${v.idx + 1} of ${v.total}</div>
+          <div class="eyebrow">${promptLabel(v)}</div>
           <h1 class="prompt-text">${promptText}</h1>
           <div class="prompt-sub"><span class="bob">▲</span> rarer answers fly higher <span class="bob">▲</span></div>
         </div>
@@ -783,7 +907,7 @@
     if (v.myAnswer) {
       bar.innerHTML = `<div class="locked">
         ${SS.rocketSVG(pc(v.me ? v.me.color : 0), true, 'l-rocket')}
-        <div class="l-text"><div class="l-label">LOCKED IN · FUELING UP</div><div class="l-answer">${esc(v.myAnswer.display)}</div></div>
+        <div class="l-text"><div class="l-label">${v.myAnswer.boost ? 'LOCKED IN · 2× BOOSTED' : 'LOCKED IN · FUELING UP'}</div><div class="l-answer">${esc(v.myAnswer.display)}</div></div>
         <div class="l-count" id="lCount">${v.answered.length}/${v.liveCount} in</div>
       </div>`;
       return;
@@ -792,12 +916,14 @@
     const ready = now() >= v.readyAt;
     bar.innerHTML = `<form class="answer-row" id="answerForm" autocomplete="off" style="position:relative">
       <div class="suggest" id="suggest" hidden></div>
+      ${SS.boost ? SS.boost.html(v) : ''}
       ${ring(v)}
       <input class="field" id="answerIn" maxlength="40" placeholder="type one answer…" autocapitalize="words" autocorrect="off" spellcheck="false" enterkeyhint="send" ${ready ? '' : 'disabled'} aria-label="Your answer">
       <button class="btn btn-launch" id="launchBtn" type="submit" ${ready ? '' : 'disabled'}>Launch</button>
       ${timeBar(v)}
     </form>`;
     const form = $('#answerForm'), input = $('#answerIn'), btn = $('#launchBtn');
+    if (SS.boost) SS.boost.wire(form);
     if (ready) setTimeout(() => input.focus(), 50);
     const tick = () => {
       if (!document.body.contains(form)) return SS.world.tension(0);
@@ -824,7 +950,7 @@
       const confirm = !!warn && norm(text) === norm(warn.orig);
       btn.disabled = true;
       try {
-        const r = await api('answer', { ...creds(), text, confirm });
+        const r = await api('answer', { ...creds(), text, confirm, boost: SS.boost ? SS.boost.armed() : false });
         if (r.suggest) {
           warn = { orig: text, sugg: r.suggest };
           input.value = r.suggest;
@@ -840,7 +966,7 @@
           input.focus();
         } else if (r.ok) {
           // lift off right now: no waiting for the rest of the crew
-          if (!live && V && V.phase === 'question') startLive(V, { display: r.display, tier: r.tier });
+          if (!live && V && V.phase === 'question') startLive(V, { display: r.display, tier: r.tier, boost: !!r.boost });
         }
       } catch (err) { SS.sfx.error(); toast(err.message); }
       finally { if (document.body.contains(btn)) btn.disabled = now() < (V ? V.readyAt : 0); }
@@ -870,7 +996,7 @@
       ${topBar(v, '<button class="btn btn-ghost btn-sm" id="skipBtn" type="button">Skip ▶</button>')}
       ${countPill(v)}
       <main class="sq-main">
-        <div class="eyebrow">Prompt ${v.idx + 1} of ${v.total}</div>
+        <div class="eyebrow">${promptLabel(v)}</div>
         <h1 class="sq-prompt">${esc(v.prompt)}</h1>
         <div class="sq-sub">Type one answer on your phone. Obvious answers barely leave the pad. Rare ones reach deep space.</div>
         <div class="sq-mid">
@@ -937,7 +1063,7 @@
       app.innerHTML = `
       <div class="screen reveal-screen">
         ${hud(v, scoreBefore)}
-        ${promptText ? `<div class="reveal-prompt-chip"><span class="eyebrow">Prompt ${v.idx + 1} of ${v.total}</span>${esc(promptText)}</div>` : ''}
+        ${promptText ? `<div class="reveal-prompt-chip"><span class="eyebrow">${promptLabel(v)}</span>${esc(promptText)}</div>` : ''}
       </div>
       <div id="cardSlot"></div>
       <div class="bottom-cta" id="cta"></div>
@@ -958,14 +1084,14 @@
           if (live !== mine) return;
           live.landed = true;
           if (live.final) showTierCard(V, live.final, live.scoreBefore);
-          else showTierCard(V, { status: 'ok', tier: info.tier | 0, answer: info.display, points: T[info.tier | 0].points }, live.scoreBefore, { prelim: true });
+          else showTierCard(V, { status: 'ok', tier: info.tier | 0, answer: info.display, points: T[info.tier | 0].points * (info.boost ? 2 : 1), boost: !!info.boost }, live.scoreBefore, { prelim: true });
         },
       });
     };
     if (from && qs && !document.hidden) {
       // the question slides away while the answer chip flies to the rocket's tag
       qs.classList.add('leaving');
-      const ms = flyChip(info.display, from);
+      const ms = flyChip(info.display, from, T[info.tier | 0] && T[info.tier | 0].color);
       later(overlay, 300);
       later(go, ms);
     } else {
@@ -975,10 +1101,11 @@
   }
 
   // a DOM copy of the answer that travels from the input box to the rocket's tag
-  function flyChip(text, from) {
+  function flyChip(text, from, color) {
     const el = document.createElement('div');
     el.className = 'fly-chip';
     el.textContent = text;
+    if (color) { el.style.borderColor = color; el.style.color = color; el.style.boxShadow = '0 0 22px ' + color + '88'; }
     document.body.appendChild(el);
     const w = el.offsetWidth, h = el.offsetHeight;
     const to = SS.world.pillPos();
@@ -999,6 +1126,7 @@
   }
 
   function liveUpdate(v) {
+    if (SS.modes) SS.modes.refreshHud(v);
     if (v.phase === 'reveal') {
       if (!live.final) {
         live.final = v.myResult || { status: 'ok', tier: live.info.tier | 0, answer: live.info.display, points: 0 };
@@ -1019,7 +1147,7 @@
     const el = $('#cta');
     if (!el) return;
     let html = '', key = '';
-    const last = v.idx >= v.total - 1;
+    const last = !v.live && isLastPrompt(v);
     if (v.phase === 'question') {
       key = `q${v.answered.length}/${v.liveCount}`;
       if (v.liveCount > 1) html = `<div class="cta-pill">waiting for the crew · <b>${v.answered.length}/${v.liveCount}</b> launched</div>`;
@@ -1064,7 +1192,7 @@
     app.innerHTML = `
       <div class="screen reveal-screen">
         ${hud(v, scoreBefore)}
-        <div class="reveal-prompt-chip"><span class="eyebrow">Prompt ${v.idx + 1} of ${v.total}</span>${esc(v.promptForAll)}</div>
+        <div class="reveal-prompt-chip"><span class="eyebrow">${promptLabel(v)}</span>${esc(v.promptForAll)}</div>
       </div>
       <div id="cardSlot"></div>
       <div id="reviewSlot"></div>
@@ -1091,6 +1219,12 @@
   function showTierCard(v, r, scoreBefore, o = {}) {
     const slot = $('#cardSlot');
     if (!slot) return;
+    // dropped into the Star Party after this round's clock ran out: just watching
+    if (!r && v.live) {
+      slot.innerHTML = `<div class="tier-card t3 spectate"><div class="tc-icon">${SS.tierIcon(3)}</div><div class="tc-name">JUST ARRIVED</div><div class="tc-blurb">You dropped in mid-round. You're in from the next prompt!</div></div>`;
+      paintCta(v, true);
+      return;
+    }
     const none = !r || r.status === 'none';
     const tier = none ? 0 : r.tier;
     const t = T[tier];
@@ -1102,8 +1236,10 @@
     const chips = [];
     if (!none && r.tier > 0 && r.dupes > 0) chips.push(`<span class="x-chip warn">${r.dupes} other${r.dupes > 1 ? 's' : ''} said it too · ${r.base} → ${Math.round(r.base / (1 + 0.5 * r.dupes))}</span>`);
     if (!none && r.lone) chips.push(`<span class="x-chip cool">Only one in the room +${r.lone}</span>`);
+    if (SS.boost && !none && r.boost) chips.push(SS.boost.chip(r));
     if (!none && r.streakBonus) chips.push(`<span class="x-chip hot">🔥 ${r.streak} rare in a row +${r.streakBonus}</span>`);
     if (o.prelim && v.liveCount > 1) chips.push('<span class="x-chip">final score when the crew lands</span>');
+    if (SS.modes && !o.prelim) chips.push(...SS.modes.chips(v, r));
     const pts = o.prelim ? `+${r.points}<span class="base"> base</span>` : `+${none ? 0 : r.points}`;
     slot.innerHTML = `<div class="tier-card t${tier} ${o.upgrade ? 'upgraded' : ''}">
       ${tier >= 5 ? `<div class="tc-tag">${tier === SS.MAXT ? 'ONE IN A MILLION' : 'RARE SIGNAL'}</div>` : `<div class="tc-icon">${SS.tierIcon(tier)}</div>`}
@@ -1122,7 +1258,6 @@
     if (tier === 6) { SS.fx.burst(cx, cy, { count: 130, speed: 950 }); later(() => SS.fx.burst(cx, cy, { count: 60, speed: 700 }), 350); }
     else if (tier === 5) SS.fx.burst(cx, cy, { count: 55, speed: 650, colors: ['#b388ff', '#e5d9ff', '#4fd8ff'], shape: 'star' });
     else if (tier === 4) SS.fx.burst(cx, cy, { count: 24, speed: 480, colors: ['#f5e6a8', '#ffffff'], shape: 'star' });
-    recordTier(v, tier);
   }
 
   function acceptButtons(root) {
@@ -1157,7 +1292,7 @@
       <canvas class="launch-canvas" id="launch"></canvas>
       <div class="screen reveal-screen">
         ${topBar(v, '<button class="btn btn-indigo btn-sm" id="nextBtn" type="button">Next ▶</button>')}
-        <div class="reveal-prompt-chip"><span class="eyebrow">Prompt ${v.idx + 1} of ${v.total}</span>${esc(v.promptForAll)}</div>
+        <div class="reveal-prompt-chip"><span class="eyebrow">${promptLabel(v)}</span>${esc(v.promptForAll)}</div>
       </div>
       <div id="bdSlot"></div>
       ${phaseBar(v)}`;
@@ -1230,17 +1365,21 @@
     <div class="screen board-screen ${big ? 'big' : ''}">
       ${big ? topBar(v, '<span></span>') : hud(v)}
       <main class="board">
-        <div class="eyebrow">After prompt ${v.idx + 1} of ${v.total}</div>
+        <div class="eyebrow">${v.live ? `After round ${v.liveNo}` : `After prompt ${v.idx + 1} of ${v.total}`}</div>
         <h2>Leaderboard</h2>
         ${myRank}
         <ol class="lb" id="lb"></ol>
         ${v.isHost ? '<div class="bottom-cta inline" id="cta"></div>' : `<div class="next-note">Next prompt in <span data-count data-until="${v.phaseEndsAt}">${Math.max(0, Math.ceil((v.phaseEndsAt - now()) / 1000))}</span>s</div>`}
+        ${big ? '' : crowdReport(v)}
       </main>
       ${phaseBar(v)}
     </div>`;
     if (v.isHost) { paintCta(v, false); later(() => paintCta(v, true), 900); }
     buildLeaderboard($('#lb'), shown, v);
     SS.sfx.whoosh();
+    if (v.live && SS.profile) SS.profile.recordLiveRound(v);
+    const bk = $('#crowdBook');
+    if (bk) bk.onclick = () => { SS.sfx.click(); openSheet('book', { book: v.bookNow, mine: v.myResult && v.myResult.answer }); };
   }
 
   function buildLeaderboard(ol, rows, v) {
@@ -1252,7 +1391,7 @@
       const li = document.createElement('li');
       li.className = `lb-row c${r.color % 8} ${v.me && r.pid === v.me.pid ? 'me' : ''}`;
       li.innerHTML = `<span class="lb-rank">${r.prevRank || r.rank}</span>
-        <span class="lb-name"><span class="dot"></span><span class="nm">${esc(r.name)}</span></span>
+        <span class="lb-name"><span class="dot"></span><span class="nm">${esc(r.name)}</span>${r.bot ? '<span class="bot-tag">CPU</span>' : ''}</span>
         <span class="lb-gain ${r.gained ? '' : 'zero'}">+${r.gained}${r.streak >= 2 ? `<span class="streak">🔥${r.streak}</span>` : ''}</span>
         <span class="lb-score">${r.score - r.gained}</span>`;
       ol.appendChild(li);
@@ -1280,7 +1419,7 @@
     for (let i = 1; i <= SS.MAXT; i++) {
       const y = base - i * step;
       s += `<line x1="${left - 8}" y1="${y}" x2="${W - right + 8}" y2="${y}" stroke="${T[i].color}" stroke-opacity=".28" stroke-dasharray="4 6"/>`;
-      s += `<text x="${left - 14}" y="${y + 4}" text-anchor="end" font-family="VT323, monospace" font-size="14" fill="${T[i].color}">${T[i].name}</text>`;
+      s += `<text x="${left - 14}" y="${y + 4}" text-anchor="end" font-size="14" fill="${T[i].color}">${T[i].name}</text>`;
     }
     s += `<line x1="${left - 8}" y1="${base}" x2="${W - right + 8}" y2="${base}" stroke="#3a4170" stroke-width="2"/>`;
     hist.forEach((h, i) => {
@@ -1291,19 +1430,35 @@
       const dur = (0.5 + tier * 0.18).toFixed(2), begin = (0.3 + i * 0.18).toFixed(2);
       s += `<line x1="${x}" y1="${base}" x2="${x}" y2="${base}" stroke="${c}" stroke-width="2.5" stroke-linecap="round" stroke-opacity=".75"><animate attributeName="y2" from="${base}" to="${y}" dur="${dur}s" begin="${begin}s" fill="freeze" calcMode="spline" keySplines=".2 .8 .3 1" keyTimes="0;1"/></line>`;
       s += `<circle cx="${x}" cy="${base}" r="7" fill="${c}" style="filter:drop-shadow(0 0 6px ${c})"><animate attributeName="cy" from="${base}" to="${y}" dur="${dur}s" begin="${begin}s" fill="freeze" calcMode="spline" keySplines=".2 .8 .3 1" keyTimes="0;1"/></circle>`;
-      s += `<text x="${x}" y="${base + 20}" text-anchor="middle" font-family="VT323, monospace" font-size="15" fill="#8790bd">${i + 1}</text>`;
+      s += `<text x="${x}" y="${base + 20}" text-anchor="middle" font-size="15" fill="#8790bd">${i + 1}</text>`;
     });
     return s + '</svg>';
   }
 
   function shareText(v, meRow, total) {
     const h = v.history || [];
+    const s = v.settings || {};
+    const label = v.day ? `Daily #${v.day}`
+      : s.kind === 'unlimited' ? `Unlimited · ${h.length} rounds`
+        : s.kind === 'pack' && s.pack ? `${SS.PACKS && SS.PACKS[s.pack] ? SS.PACKS[s.pack].name : 'Themed'} pack`
+          : total > 1 ? 'Party' : 'Ascent';
+    const top = h.reduce((m, x) => Math.max(m, x.status === 'none' ? 0 : x.tier | 0), 0);
     return [
-      `STARSHOT ✦ ${v.day ? `Daily #${v.day}` : 'Custom flight'}`,
-      `${v.me.score} pts${meRow && total > 1 ? ` · #${meRow.rank} of ${total}` : ''}`,
+      `STARSHOT ✦ ${label}`,
+      `${v.me.score} pts${meRow && total > 1 ? ` · #${meRow.rank} of ${total}` : ''}${top ? ` · peak: ${T[top].name.toLowerCase()} ${T[top].emoji}` : ''}`,
       h.map((x) => (x.status === 'none' ? '⬛' : T[x.tier].emoji)).join(''),
       'rare answers fly higher',
     ].join('\n');
+  }
+
+  // phones: the share sheet. Everywhere else (or if it's dismissed with an error): copy it.
+  async function shareResult(v, meRow, total) {
+    const text = shareText(v, meRow, total);
+    if (navigator.share && window.matchMedia && matchMedia('(pointer: coarse)').matches) {
+      try { await navigator.share({ title: 'STARSHOT', text, url: location.origin }); return; } catch (e) { if (e && e.name === 'AbortError') return; }
+    }
+    const ok = await copyText(`${text}\n${location.origin}`);
+    toast(ok ? 'Result copied! Paste it anywhere.' : "Couldn't copy. Try a screenshot instead.");
   }
 
   async function copyText(text) {
@@ -1320,6 +1475,7 @@
 
   function renderFinal(v) {
     if (v.me) stats.record(`${v.code}:${v.round}`, v.me.score);
+    if (v.me && SS.profile) SS.profile.recordGame(v);
     const lb = v.leaderboard || [];
     const big = v.isScreen;
     const meRow = v.me ? lb.find((x) => x.pid === v.me.pid) : null;
@@ -1343,29 +1499,36 @@
         ${flightChart(v.history)}
         <div class="log">${v.history.map((h, i) => {
           const tier = h.status === 'none' ? 0 : h.tier;
-          return `<div class="log-row t${tier}"><span class="n">${i + 1}</span><div style="min-width:0"><div class="q">${esc(h.prompt)}</div><div class="a">${h.status === 'none' ? '—' : esc(h.answer)}</div></div><div><div class="t">${h.status === 'none' ? 'NO LAUNCH' : (h.status === 'unknown' && tier === 0 ? 'OFF-CHART' : T[tier].name)}</div><div class="p">+${h.points}</div></div></div>`;
+          const drop = v.book && v.book[i] && SS.bookDrop;
+          return `<div class="log-item${drop ? ' has-drop' : ''}"><div class="log-row t${tier}"${drop ? ` role="button" tabindex="0" aria-expanded="false" data-drop="${i}" title="See every answer"` : ''}><span class="n">${i + 1}</span><div style="min-width:0"><div class="q">${esc(h.prompt)}</div><div class="a">${h.status === 'none' ? '—' : esc(h.answer)}${h.boost ? ' <span class="boost-tag">2×</span>' : ''}</div></div><div><div class="t">${h.status === 'none' ? 'NO LAUNCH' : (h.status === 'unknown' && tier === 0 ? 'OFF-CHART' : T[tier].name)}</div><div class="p">+${h.points}</div></div>${drop ? '<span class="drop-chev" aria-hidden="true"></span>' : ''}</div>${drop ? `<div class="log-drop" id="drop${i}" hidden></div>` : ''}</div>`;
         }).join('')}</div>
-        <div class="btn-row"><button class="btn btn-launch" id="copyBtn" type="button">Copy result</button></div>
+        <div class="btn-row"><button class="btn btn-launch" id="copyBtn" type="button">Share result ↗</button></div>
       </div>`;
     }
 
-    const hostActions = v.isHost
-      ? '<button class="btn btn-indigo btn-big" id="againBtn" type="button">Play again ▶</button><button class="btn btn-ghost" id="closeBtn" type="button">Close room</button>'
-      : '<button class="btn btn-ghost" id="leaveBtn" type="button">Leave</button>';
+    // flying solo: no podium of one, no crew list. Just your mission and a way to fly again.
+    const solo = isSolo(v);
+    const head = SS.modes ? SS.modes.finalHead(v) : null;
+    const againLabel = (SS.modes && SS.modes.againLabel(v)) || 'Fly again ▲';
+    const hostActions = solo
+      ? `<button class="btn btn-launch btn-big" id="flyAgainBtn" type="button">${esc(againLabel)}</button>`
+      + '<button class="btn btn-ghost" id="menuHomeBtn" type="button">Main menu</button>'
+      : v.isHost
+        ? '<button class="btn btn-indigo btn-big" id="againBtn" type="button">Play again ▶</button><button class="btn btn-ghost" id="closeBtn" type="button">Close room</button>'
+        : '<button class="btn btn-ghost" id="leaveBtn" type="button">Leave</button>';
 
     app.innerHTML = `
-    <div class="screen final-screen">
+    <div class="screen final-screen ${solo ? 'solo' : ''}">
       ${big ? topBar(v, '<span></span>') : ''}
       <div class="final-head">
-        <div class="eyebrow">${v.day ? `Daily #${v.day} · ` : ''}Mission complete</div>
-        <h1>Final standings</h1>
+        <div class="eyebrow">${head ? esc(head.eyebrow) : `${v.day ? `Daily #${v.day} · ` : ''}${solo ? 'Ascent complete' : 'Mission complete'}`}</div>
+        <h1>${head && solo ? esc(head.title) : solo ? 'Mission report' : 'Final standings'}</h1>
       </div>
-      ${podium}
+      ${solo ? '' : podium}
       <div class="final-grid ${mine ? '' : 'single'}">
         ${mine}
         <div class="panel final-card">
-          <h3>CREW RANKINGS</h3>
-          ${rankList}
+          ${solo ? '' : `<h3>CREW RANKINGS</h3>${rankList}`}
           <h3 style="margin-top:6px">ALTITUDE GUIDE</h3>
           ${legend}
         </div>
@@ -1373,20 +1536,39 @@
       <div class="final-actions">${hostActions}</div>
     </div>`;
 
-    const pods = { 3: $('.pod.p3'), 2: $('.pod.p2'), 1: $('.pod.p1') };
-    later(() => { pods[3].classList.add('show'); if (lb[2]) SS.sfx.whoosh(); }, 500);
-    later(() => { pods[2].classList.add('show'); if (lb[1]) SS.sfx.whoosh(); SS.sfx.drum(); }, 1500);
-    later(() => {
-      pods[1].classList.add('show');
-      SS.sfx.fanfare();
-      const r = pods[1].getBoundingClientRect();
-      SS.fx.burst(r.left + r.width / 2, r.top + 40, { count: 120, speed: 900 });
-      SS.fx.rain({ count: 140 });
-    }, 2700);
+    if (solo) {
+      later(() => {
+        SS.sfx.fanfare();
+        const el = $('#finalScore');
+        const r = el ? el.getBoundingClientRect() : { left: innerWidth / 2, top: innerHeight / 3, width: 0 };
+        SS.fx.burst(r.left + r.width / 2, r.top + 30, { count: 90, speed: 800 });
+      }, 900);
+    } else {
+      const pods = { 3: $('.pod.p3'), 2: $('.pod.p2'), 1: $('.pod.p1') };
+      later(() => { pods[3].classList.add('show'); if (lb[2]) SS.sfx.whoosh(); }, 500);
+      later(() => { pods[2].classList.add('show'); if (lb[1]) SS.sfx.whoosh(); SS.sfx.drum(); }, 1500);
+      later(() => {
+        pods[1].classList.add('show');
+        SS.sfx.fanfare();
+        const r = pods[1].getBoundingClientRect();
+        SS.fx.burst(r.left + r.width / 2, r.top + 40, { count: 120, speed: 900 });
+        SS.fx.rain({ count: 140 });
+      }, 2700);
+    }
     if (v.me) countUp($('#finalScore'), 0, v.me.score, 1600);
+    const fa = $('#flyAgainBtn');
+    if (fa) fa.onclick = async () => { fa.disabled = true; await control('close'); flyAgain(v); };
+    const mh = $('#menuHomeBtn');
+    if (mh) mh.onclick = async () => { SS.sfx.click(); await control('close'); leaveLocal(''); };
 
+    $$('[data-drop]').forEach((row) => {
+      const i = Number(row.dataset.drop);
+      const toggle = () => { SS.sfx.click(); SS.bookDrop.toggle(row, $('#drop' + i), v.book[i], v.history[i] && v.history[i].status !== 'none' ? v.history[i].answer : ''); };
+      row.onclick = toggle;
+      row.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } };
+    });
     const cb = $('#copyBtn');
-    if (cb) cb.onclick = async () => { const ok = await copyText(shareText(v, meRow, lb.length)); toast(ok ? 'Result copied!' : "Couldn't copy. Try a screenshot instead."); };
+    if (cb) cb.onclick = () => shareResult(v, meRow, lb.length);
     const ag = $('#againBtn');
     if (ag) ag.onclick = () => { SS.sfx.click(); control('again'); };
     const cl = $('#closeBtn');
@@ -1431,6 +1613,28 @@
     }
     requestAnimationFrame(tick);
   }
+
+  /* ======================================================= FEATURE API */
+  // what the feature files (settings, profile, star party, …) can use
+  SS.ui = {
+    $, $$, esc, toast, openSheet, closeSheet, tile, section, ICON, api, control, later, now, countUp, shake,
+    creds: () => creds(), state: () => V, session: () => session,
+    startAscent, flyAgain, showHome, showParty, showCreate, leaveLocal, joinRoom,
+    toggleMute() { muteBtn.onclick(); paintMute(); },
+    // join a room the server just put me in ({ code, pid, token })
+    enterRoom(r) {
+      closeSheet();
+      session = { code: r.code, pid: r.pid, token: r.token };
+      store.set(session);
+      history.replaceState(null, '', '/');
+      connect();
+    },
+    // a new skin/colour: redraw the rocket icons that are on screen right now
+    repaintRocket() {
+      $$('.alt-rocket-svg').forEach((el) => { el.outerHTML = SS.rocketSVG(homeColor(), true, 'alt-rocket-svg', SS.skin); });
+    },
+    homeColor: () => homeColor(),
+  };
 
   /* ============================================================== BOOT */
   paintMute();

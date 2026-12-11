@@ -80,7 +80,7 @@
     timer: null, step: 0, nextAt: 0,
     start() {
       const c = ac();
-      if (!c || this.timer) return;
+      if (!c || this.timer || (SS.prefs && SS.prefs.get().music === false)) return;
       this.step = 0;
       this.nextAt = c.currentTime + 0.1;
       const chords = [[0, 4, 7, 11], [-3, 0, 4, 7], [-7, -3, 0, 5], [-5, -1, 2, 7]];

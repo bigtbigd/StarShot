@@ -265,6 +265,8 @@ const PROMPTS = [
   },
   // ...plus the larger bank in prompts-more.js
   ...require('./prompts-more').MORE,
+  // ...and the newest batch (space, games, food, places) in prompts-extra.js
+  ...require('./prompts-extra').EXTRA,
 ];
 
 // each prompt's single Supernova answer (see supernova.js); a prompt can also set `supernova: '...'` itself

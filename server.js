@@ -8,7 +8,9 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const { PROMPTS } = require('./game/prompts');
-const { buildIndex, matchAnswer, normalize } = require('./game/match');
+const { buildIndex, matchAnswer, normalize, expandTiers } = require('./game/match');
+const Bots = require('./game/bots');
+const { PACKS } = require('./game/packs');
 
 const PORT = Number(process.env.PORT) || 3000;
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -28,7 +30,24 @@ const ALL_IN_GRACE_MS = 250;        // pause after the last person answers
 const MAX_PLAYERS = 60;
 const EPOCH = Date.UTC(2026, 11, 1); // "Day 1" of the daily prompts
 
-for (const p of PROMPTS) p.index = buildIndex(p.tiers, p.supernova);
+// Star Party: the public room anyone can drop into. It never ends; rounds run on this clock.
+const LIVE = { code: 'STAR', seconds: 20, lobbyMs: 6000, revealMs: 8500, boardMs: 7000, goneMs: 45000, maxPlayers: 100 };
+
+// Unlimited: endless prompts on 3 fuel cells. Below Low Orbit (or no answer) burns a cell,
+// Deep Space or better refuels one. Out of fuel ends the run.
+const UNLIMITED = { seconds: 20, fuel: 3, burnBelow: 3, refuelAt: 5, deal: 12 };
+
+// The 2× booster: arm it before launching and that prompt scores double (a misfire still scores 0).
+// One per game; in the Star Party and Unlimited it recharges every 5 rounds.
+const BOOST_EVERY = 5;
+// Emoji reactions anyone in a room can send (they float up on every screen in the room)
+const REACTS = ['🚀', '🔥', '😂', '🤯', '👏', '😱', '💀', '🌟'];
+
+for (const p of PROMPTS) {
+  p.index = buildIndex(p.tiers, p.supernova);
+  // canonical answers per tier (1..6), for CPU pilots and the answer book
+  p.byTier = expandTiers(p.tiers, p.supernova).map((line) => line.split(',').map((e) => e.split('|')[0].trim()).filter(Boolean));
+}
 
 const rooms = new Map();
 
@@ -71,13 +90,14 @@ function pickPrompts(seed, count) {
 // A fresh random set every game. Prompts nobody here has played come first: `avoid` holds
 // prompt ids played recently (this room's earlier rounds, and the host device's history,
 // most recent last). When everything has been played, the longest-ago ones come back first.
-function pickFresh(count, avoid) {
-  const order = pickPrompts('fresh:' + rid(8), PROMPTS.length);
+function pickFresh(count, avoid, pool) {
+  let order = pickPrompts('fresh:' + rid(8), PROMPTS.length);
+  if (pool) { const inPool = new Set(pool); order = order.filter((id) => inPool.has(id)); }
   const last = new Map(); // id -> how recently it was played (bigger = more recent)
   avoid.forEach((id, i) => last.set(id, i + 1));
   const fresh = order.filter((id) => !last.has(id));
   const stale = order.filter((id) => last.has(id)).sort((a, b) => last.get(a) - last.get(b));
-  return [...fresh, ...stale].slice(0, Math.min(count, PROMPTS.length));
+  return [...fresh, ...stale].slice(0, Math.min(count, order.length));
 }
 const PROMPT_ID = new Map(PROMPTS.map((p, i) => [p.id, i]));
 
@@ -104,11 +124,19 @@ setInterval(() => { JOIN_URLS = lanUrls(); }, 60000).unref();
 
 /* ------------------------------------------------------------------ rooms */
 
+const KINDS = ['ascent', 'daily', 'unlimited', 'pack'];
+
 function createRoom(opts) {
   let code;
-  do { code = String(1000 + Math.floor(Math.random() * 9000)); } while (rooms.has(code));
+  if (opts.live) code = LIVE.code;
+  else do { code = String(1000 + Math.floor(Math.random() * 9000)); } while (rooms.has(code));
   const room = {
     code,
+    live: !!opts.live,
+    liveNo: 0,
+    // what kind of run this is (solo modes): ascent · daily · unlimited · pack
+    kind: KINDS.includes(opts.kind) ? opts.kind : 'ascent',
+    pack: typeof opts.pack === 'string' ? opts.pack.slice(0, 24) : null,
     mode: opts.mode === 'screen' ? 'screen' : 'all',
     showPrompt: opts.showPrompt !== false,
     seconds: clampInt(opts.seconds, 10, 60, 25),
@@ -132,10 +160,68 @@ function createRoom(opts) {
     lastActive: Date.now(),
     colorSeq: Math.floor(Math.random() * 8),
   };
+  if (room.kind === 'pack' && !PACKS[room.pack]) room.kind = 'ascent';
+  if (room.kind !== 'pack') room.pack = null;
+  if (room.kind === 'daily') room.set = 'daily';
+  if (room.kind === 'pack') room.count = Math.min(room.count, PACKS[room.pack].ids.length);
+  if (room.kind === 'unlimited') { room.mode = 'all'; room.seconds = UNLIMITED.seconds; room.fuel = UNLIMITED.fuel; room.fuelDelta = 0; }
   assignPrompts(room);
-  if (room.mode === 'all') addPlayer(room, opts.name, room.hostId, room.hostToken);
+  if (room.mode === 'all' && !room.live) addPlayer(room, opts.name, room.hostId, room.hostToken, opts.color);
   rooms.set(code, room);
   return room;
+}
+
+// the one Star Party room (made the first time someone drops in)
+function starParty() {
+  let room = rooms.get(LIVE.code);
+  if (!room || !room.live) room = createRoom({ live: true, mode: 'all', seconds: LIVE.seconds, count: 10 });
+  return room;
+}
+const humansOnline = (room) => [...room.players.values()].filter((p) => !p.bot && p.connected).length;
+
+// between Star Party rounds: forget old rounds, deal more prompts, drop people who left,
+// and top the crew up with CPU pilots
+function liveBeforeQuestion(room) {
+  if (room.idx > 30) {
+    const k = room.idx - 5;
+    for (const p of room.players.values()) {
+      for (let i = 0; i < k; i++) { const r = room.results[i] && room.results[i].get(p.pid); if (r) p.bank = (p.bank || 0) + r.points; }
+    }
+    room.results.splice(0, k); room.answers.splice(0, k); room.prevRanks.splice(0, k); room.promptIds.splice(0, k);
+    room.idx -= k;
+  }
+  if (room.idx + 2 >= room.promptIds.length) room.promptIds.push(...pickFresh(12, room.promptIds.slice(-60)));
+  const now = Date.now();
+  for (const p of [...room.players.values()]) {
+    if (!p.bot && !p.connected && now - (p.leftAt || p.joinedAt) > LIVE.goneMs) room.players.delete(p.pid);
+  }
+  Bots.sync(room, addPlayer);
+  room.liveNo++;
+}
+
+// nobody (human) is here: stop the clock until someone drops in
+function livePause(room) {
+  clearTimeout(room.tm);
+  clearReacts(room);
+  (room.botTimers || []).forEach(clearTimeout);
+  room.botTimers = [];
+  room.phase = 'lobby';
+  room.phaseEndsAt = 0;
+  room.startPending = false;
+  broadcast(room);
+}
+
+// someone is here and the party is idle: start a round in a few seconds
+function liveWake(room) {
+  if (!room.live || room.phase !== 'lobby' || room.startPending) return;
+  Bots.sync(room, addPlayer); // the CPU pilots show up in the waiting room too
+  room.startPending = true;
+  room.phaseEndsAt = Date.now() + LIVE.lobbyMs;
+  schedule(room, room.phaseEndsAt, () => {
+    room.startPending = false;
+    if (humansOnline(room)) startQuestion(room); else livePause(room);
+  });
+  broadcast(room);
 }
 
 function assignPrompts(room) {
@@ -144,21 +230,29 @@ function assignPrompts(room) {
     const t = todayInfo();
     room.day = t.num;
     room.promptIds = pickPrompts('daily:' + t.key, room.count);
+  } else if (room.kind === 'pack') {
+    room.day = null;
+    const pool = PACKS[room.pack].ids.map((id) => PROMPT_ID.get(id)).filter((x) => x != null);
+    room.promptIds = pickFresh(room.count, [...room.avoid, ...room.used], pool);
   } else {
     room.day = null;
-    room.promptIds = pickFresh(room.count, [...room.avoid, ...room.used]);
+    room.promptIds = pickFresh(room.kind === 'unlimited' ? UNLIMITED.deal : room.count, [...room.avoid, ...room.used]);
   }
   for (const id of room.promptIds) { room.used = room.used.filter((x) => x !== id); room.used.push(id); }
 }
 
-function addPlayer(room, name, pid, token) {
+function addPlayer(room, name, pid, token, wantColor) {
   let base = cleanName(name), n = base, i = 2;
   const taken = new Set([...room.players.values()].map((p) => p.name.toLowerCase()));
   while (taken.has(n.toLowerCase())) n = `${base.slice(0, 13)} ${i++}`;
+  // the colour picked in Settings, if nobody here has it yet
+  const want = Number.isInteger(wantColor) && wantColor >= 0 && wantColor < 8 ? wantColor : null;
+  const used = new Set([...room.players.values()].map((p) => p.color));
+  const color = want != null && !used.has(want) ? want : room.colorSeq++ % 8;
   const p = {
     pid: pid || rid(8), token: token || rid(16), name: n,
     connected: false, score: 0, streak: 0, joinedAt: Date.now(),
-    color: room.colorSeq++ % 8,
+    color,
   };
   room.players.set(p.pid, p);
   return p;
@@ -183,9 +277,53 @@ function connectedPlayers(room) {
   return [...room.players.values()].filter((p) => p.connected);
 }
 
+/* ---------------------------------------------------------------- booster */
+const recharges = (room) => room.live || room.kind === 'unlimited';
+const roundNo = (room) => (room.live ? room.liveNo : room.idx + 1);
+// 0: ready · n > 0: rounds until it recharges · -1: used up for this game
+function boostIn(room, p) {
+  if (!p || p.bot) return -1;
+  if (recharges(room)) {
+    if (p.boostUsedAt == null) return 0;
+    const wait = BOOST_EVERY - (roundNo(room) - p.boostUsedAt);
+    return wait > 0 ? wait : 0;
+  }
+  return p.boostUsed ? -1 : 0;
+}
+function useBoost(room, p) { p.boostUsed = true; p.boostUsedAt = roundNo(room); }
+
+/* -------------------------------------------------------------- reactions */
+function emit(room, event, data) {
+  const msg = `event: ${event}
+data: ${JSON.stringify(data)}
+
+`;
+  for (const c of room.clients) { try { c.res.write(msg); } catch (_) { /* closed */ } }
+}
+// CPU pilots in the Star Party cheer (or wince) at their own results now and then
+function botReactions(room) {
+  const res = room.results[room.idx];
+  if (!res) return;
+  room.reactTimers = [];
+  for (const p of room.players.values()) {
+    const r = p.bot && res.get(p.pid);
+    if (!r || Math.random() > 0.4) continue;
+    const pool = r.tier >= 5 ? ['🤯', '🌟', '🔥', '🚀'] : r.tier <= 1 ? ['😂', '💀', '😱'] : ['👏', '🚀', '🔥'];
+    const e = pool[Math.floor(Math.random() * pool.length)];
+    room.reactTimers.push(setTimeout(() => { if (room.players.has(p.pid)) emit(room, 'react', { e, n: p.name, c: p.color, pid: p.pid, bot: true }); }, 1800 + Math.random() * 4500));
+  }
+}
+const clearReacts = (room) => { (room.reactTimers || []).forEach(clearTimeout); room.reactTimers = []; };
+
 /* ------------------------------------------------------------ game phases */
 
 function startQuestion(room) {
+  if (room.live) liveBeforeQuestion(room);
+  if (room.kind === 'unlimited' && room.idx + 2 >= room.promptIds.length) {
+    const more = pickFresh(UNLIMITED.deal, [...room.avoid, ...room.used]);
+    room.promptIds.push(...more);
+    for (const id of more) { room.used = room.used.filter((x) => x !== id); room.used.push(id); }
+  }
   room.idx++;
   room.phase = 'question';
   const now = Date.now();
@@ -194,6 +332,17 @@ function startQuestion(room) {
   room.phaseEndsAt = room.deadline;
   room.answers[room.idx] = new Map();
   schedule(room, room.deadline + 250, () => endQuestion(room));
+  if (room.live) {
+    const idx = room.idx;
+    room.botTimers = Bots.schedule(room, PROMPTS[room.promptIds[idx]], (p, canonical, tier) => {
+      if (room.phase !== 'question' || room.idx !== idx || !room.players.has(p.pid)) return;
+      const ans = room.answers[idx];
+      if (ans.has(p.pid)) return;
+      ans.set(p.pid, { status: 'ok', canonical, tier, display: canonical, at: Date.now() });
+      broadcast(room);
+      checkAllIn(room);
+    });
+  }
   broadcast(room);
 }
 
@@ -211,17 +360,38 @@ function checkAllIn(room) {
 
 function endQuestion(room) {
   if (room.phase !== 'question') return;
+  (room.botTimers || []).forEach(clearTimeout);
+  room.botTimers = [];
   computeResults(room, room.idx, true);
+  if (room.kind === 'unlimited') burnFuel(room);
+  if (room.live) { clearReacts(room); botReactions(room); }
   room.phase = 'reveal';
   const needsReview = [...(room.answers[room.idx] || new Map()).values()].some((a) => a.status === 'unknown');
-  const base = room.mode === 'screen' ? REVEAL_MS : room.players.size <= 1 ? REVEAL_SOLO_MS : REVEAL_ALL_MS;
+  const base = room.live ? LIVE.revealMs : room.mode === 'screen' ? REVEAL_MS : room.players.size <= 1 ? REVEAL_SOLO_MS : REVEAL_ALL_MS;
   room.phaseEndsAt = Date.now() + base + (needsReview ? REVIEW_EXTRA_MS : 0);
   schedule(room, room.phaseEndsAt, () => afterReveal(room));
   broadcast(room);
 }
 
+// Unlimited: how this prompt went decides the fuel (solo: the host is the one pilot)
+function burnFuel(room) {
+  const r = room.results[room.idx] && room.results[room.idx].get(room.hostId);
+  const t = r && r.status !== 'none' ? r.tier | 0 : 0;
+  room.fuelDelta = t < UNLIMITED.burnBelow ? -1 : t >= UNLIMITED.refuelAt && room.fuel < UNLIMITED.fuel ? 1 : 0;
+  room.fuel = Math.max(0, room.fuel + room.fuelDelta);
+}
+
 function afterReveal(room) {
   if (room.phase !== 'reveal') return;
+  if (room.kind === 'unlimited') return room.fuel > 0 ? startQuestion(room) : toFinal(room);
+  if (room.live) {
+    // the party never ends: standings, then the next round (if anyone is still here)
+    if (!humansOnline(room)) return livePause(room);
+    room.phase = 'board';
+    room.phaseEndsAt = Date.now() + LIVE.boardMs;
+    schedule(room, room.phaseEndsAt, () => { if (humansOnline(room)) startQuestion(room); else livePause(room); });
+    return broadcast(room);
+  }
   if (room.idx >= room.promptIds.length - 1) return toFinal(room);
   // solo: no leaderboard to look at, ascend straight to the next prompt
   if (room.mode !== 'screen' && room.players.size <= 1) return startQuestion(room);
@@ -234,6 +404,7 @@ function afterReveal(room) {
 function toFinal(room) {
   clearTimeout(room.tm);
   if (room.phase === 'question') computeResults(room, room.idx, true);
+  if (room.kind === 'unlimited') room.promptIds = room.promptIds.slice(0, room.idx + 1);
   room.phase = 'final';
   room.phaseEndsAt = 0;
   broadcast(room);
@@ -256,7 +427,8 @@ function playAgain(room) {
   room.phase = 'lobby';
   room.idx = -1;
   room.answers = []; room.results = []; room.prevRanks = [];
-  for (const p of room.players.values()) { p.score = 0; p.streak = 0; }
+  for (const p of room.players.values()) { p.score = 0; p.streak = 0; p.boostUsed = false; p.boostUsedAt = null; }
+  if (room.kind === 'unlimited') { room.fuel = UNLIMITED.fuel; room.fuelDelta = 0; }
   broadcast(room);
 }
 
@@ -283,6 +455,8 @@ function computeResults(room, idx, first) {
   for (const p of room.players.values()) {
     const a = ans.get(p.pid);
     const before = prev && prev.get(p.pid) ? prev.get(p.pid).streak : 0;
+    // dropped into the Star Party after this round closed: just watching, not a miss
+    if (!a && room.live && p.joinedAt > room.deadline) continue;
     if (!a) {
       out.set(p.pid, { pid: p.pid, name: p.name, color: p.color, status: 'none', answer: '', tier: 0, base: 0, dupes: 0, lone: 0, streak: 0, streakBonus: 0, points: 0 });
       continue;
@@ -294,16 +468,16 @@ function computeResults(room, idx, first) {
     const lone = tier > 0 && dupes === 0 && crew >= 3 ? 5 : 0;
     const streak = tier >= STREAK_TIER ? before + 1 : 0;
     const streakBonus = streak >= 2 ? Math.min(20, (streak - 1) * 5) : 0;
-    const points = tier > 0 ? shared + lone + streakBonus : 0;
+    const points = tier > 0 ? (shared + lone + streakBonus) * (a.boost ? 2 : 1) : 0;
     out.set(p.pid, {
       pid: p.pid, name: p.name, color: p.color, status: a.status, accepted: !!a.accepted,
-      answer: a.display, tier, base, dupes, lone, streak, streakBonus, points, at: a.at,
+      answer: a.display, tier, base, dupes, lone, streak, streakBonus, points, at: a.at, boost: !!a.boost,
     });
   }
   room.results[idx] = out;
 
   for (const p of room.players.values()) {
-    let total = 0;
+    let total = p.bank || 0; // bank: points from Star Party rounds that were tidied away
     for (const r of room.results) if (r && r.get(p.pid)) total += r.get(p.pid).points;
     p.score = total;
     const last = room.results[room.results.length - 1];
@@ -319,7 +493,7 @@ function leaderboard(room) {
     pid: p.pid, name: p.name, color: p.color, score: p.score, rank: i + 1,
     prevRank: prev.get(p.pid) || null,
     gained: res && res.get(p.pid) ? res.get(p.pid).points : 0,
-    streak: p.streak, connected: p.connected,
+    streak: p.streak, connected: p.connected, bot: !!p.bot,
   }));
 }
 
@@ -345,14 +519,25 @@ function view(room, pid) {
     code: room.code, mode: room.mode, phase: room.phase, round: room.round,
     serverNow: Date.now(),
     isHost, isScreen: isHost && room.mode === 'screen',
-    me: me ? { pid: me.pid, name: me.name, score: me.score, streak: me.streak, color: me.color } : null,
-    settings: { seconds: room.seconds, count: room.count, set: room.set, showPrompt: room.showPrompt },
+    me: me ? { pid: me.pid, name: me.name, score: me.score, streak: me.streak, color: me.color, boost: boostIn(room, me) } : null,
+    settings: { seconds: room.seconds, count: room.count, set: room.set, showPrompt: room.showPrompt, kind: room.kind, pack: room.pack },
     day: room.day,
     idx: room.idx, total: room.promptIds.length,
     readyAt: room.readyAt, deadline: room.deadline, phaseEndsAt: room.phaseEndsAt,
     joinUrl: JOIN_URLS[0] || `http://localhost:${PORT}`,
-    players: [...room.players.values()].map((p) => ({ pid: p.pid, name: p.name, color: p.color, connected: p.connected, score: p.score })),
+    players: [...room.players.values()].map((p) => ({ pid: p.pid, name: p.name, color: p.color, connected: p.connected, score: p.score, bot: !!p.bot })),
   };
+  if (room.kind === 'unlimited') {
+    v.fuel = room.fuel;
+    v.fuelMax = UNLIMITED.fuel;
+    v.fuelDelta = room.phase === 'reveal' || room.phase === 'final' ? room.fuelDelta || 0 : 0;
+  }
+  if (room.kind === 'pack' && PACKS[room.pack]) v.pack = { id: room.pack, name: PACKS[room.pack].name, emoji: PACKS[room.pack].emoji };
+  if (room.live) {
+    v.live = true;
+    v.liveNo = room.liveNo;
+    v.online = humansOnline(room);
+  }
 
   if (room.idx >= 0 && room.phase !== 'lobby') {
     const pr = PROMPTS[room.promptIds[room.idx]];
@@ -365,7 +550,7 @@ function view(room, pid) {
     v.liveCount = connectedPlayers(room).length;
     if (me) {
       const a = ans.get(pid);
-      v.myAnswer = a ? { display: a.display, tier: a.status === 'ok' ? a.tier : 0 } : null;
+      v.myAnswer = a ? { display: a.display, tier: a.status === 'ok' ? a.tier : 0, boost: !!a.boost } : null;
     }
   }
 
@@ -375,10 +560,17 @@ function view(room, pid) {
     v.groups = groupsFor(room, room.idx);
     v.leaderboard = leaderboard(room);
   }
+  // the answer book for this round, once its answers are closed (on the standings screen)
+  if (room.phase === 'board' && room.idx >= 0) {
+    const pr = PROMPTS[room.promptIds[room.idx]];
+    v.bookNow = { id: pr.id, text: pr.text, tiers: pr.byTier };
+  }
 
   // the tier I reached on every prompt that has been scored so far: phones use it to
-  // know how high my rocket has climbed (the sky is one continuous journey)
-  if (me) {
+  // know how high my rocket has climbed (the sky is one continuous journey).
+  // In the Star Party every round starts back on the pad, so it isn't needed.
+  if (me && room.live) v.myTiers = [];
+  else if (me) {
     v.myTiers = [];
     for (let i = 0; i < room.results.length; i++) {
       const r = room.results[i] && room.results[i].get(pid);
@@ -388,10 +580,12 @@ function view(room, pid) {
 
   if (room.phase === 'final') {
     v.leaderboard = leaderboard(room);
+    // every prompt of the game with all its answers, by altitude (the answer book)
+    v.book = room.promptIds.map((pi) => ({ id: PROMPTS[pi].id, text: PROMPTS[pi].text, tiers: PROMPTS[pi].byTier }));
     if (me) {
       v.history = room.promptIds.map((pi, i) => {
         const r = room.results[i] && room.results[i].get(pid);
-        return { prompt: PROMPTS[pi].text, answer: r ? r.answer : '', tier: r ? r.tier : 0, points: r ? r.points : 0, status: r ? r.status : 'none' };
+        return { prompt: PROMPTS[pi].text, answer: r ? r.answer : '', tier: r ? r.tier : 0, points: r ? r.points : 0, status: r ? r.status : 'none', lone: r ? r.lone : 0, boost: r ? !!r.boost : false };
       });
     }
   }
@@ -422,6 +616,7 @@ function openEvents(req, res, room, pid) {
   const p = room.players.get(pid);
   if (p) p.connected = true;
   broadcast(room);
+  if (room.live) liveWake(room);
 
   const ping = setInterval(() => { try { res.write(': ping\n\n'); } catch (_) { /* closed */ } }, 15000);
   req.on('close', () => {
@@ -429,6 +624,7 @@ function openEvents(req, res, room, pid) {
     room.clients.delete(client);
     if (p && ![...room.clients].some((c) => c.pid === pid)) {
       p.connected = false;
+      p.leftAt = Date.now();
       broadcast(room);
       checkAllIn(room);
     }
@@ -485,9 +681,31 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, { ok, exists: true, phase: room.phase });
   }
 
+  // the title screen's "● 3 online" for the Star Party
+  if (req.method === 'GET' && route === 'starparty') {
+    const room = rooms.get(LIVE.code);
+    return sendJson(res, 200, { online: room ? humansOnline(room) : 0, round: room ? room.liveNo : 0, phase: room ? room.phase : 'lobby' });
+  }
+
+  // the title screen: today's Daily Challenge number and the themed packs
+  if (req.method === 'GET' && route === 'meta') {
+    const packs = {};
+    for (const [id, p] of Object.entries(PACKS)) packs[id] = { name: p.name, emoji: p.emoji, count: p.ids.filter((x) => PROMPT_ID.has(x)).length };
+    return sendJson(res, 200, { day: todayInfo().num, packs, unlimited: { fuel: UNLIMITED.fuel, seconds: UNLIMITED.seconds } });
+  }
+
   if (req.method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed' });
   let body;
   try { body = await readBody(req); } catch (_) { return sendJson(res, 400, { error: 'Bad request' }); }
+
+  if (route === 'starparty') {
+    const room = starParty();
+    const humans = [...room.players.values()].filter((p) => !p.bot).length;
+    if (humans >= LIVE.maxPlayers) return sendJson(res, 409, { error: 'The Star Party is packed right now. Try again in a minute!' });
+    const p = addPlayer(room, body.name, null, null, body.color);
+    broadcast(room);
+    return sendJson(res, 200, { code: room.code, pid: p.pid, token: p.token, name: p.name });
+  }
 
   if (route === 'create') {
     const room = createRoom(body || {});
@@ -499,8 +717,9 @@ async function handleApi(req, res, url) {
     const room = rooms.get(String(body.code || '').trim());
     if (!room) return sendJson(res, 404, { error: "No game with that PIN. Check the host's screen." });
     if (room.phase === 'final') return sendJson(res, 409, { error: 'That game just finished.' });
+    if (room.live) return sendJson(res, 409, { error: 'Use the Star Party button to drop in.' });
     if (room.players.size >= MAX_PLAYERS) return sendJson(res, 409, { error: 'That room is full.' });
-    const p = addPlayer(room, body.name);
+    const p = addPlayer(room, body.name, null, null, body.color);
     broadcast(room);
     return sendJson(res, 200, { code: room.code, pid: p.pid, token: p.token, name: p.name });
   }
@@ -526,6 +745,7 @@ async function handleApi(req, res, url) {
     let record;
     if (m.kind === 'exact') {
       record = { status: 'ok', canonical: m.canonical, tier: m.tier, display: m.canonical, at: now };
+      if (body.boost === true && boostIn(room, who.player) === 0) { record.boost = true; useBoost(room, who.player); }
     } else if (m.kind === 'fuzzy') {
       // close to a real answer: offer the fix, never accept the misspelling itself
       return sendJson(res, 200, { suggest: m.canonical });
@@ -536,7 +756,7 @@ async function handleApi(req, res, url) {
     ans.set(who.player.pid, record);
     broadcast(room);
     checkAllIn(room);
-    return sendJson(res, 200, { ok: true, display: record.display, tier: record.tier });
+    return sendJson(res, 200, { ok: true, display: record.display, tier: record.tier, boost: !!record.boost });
   }
 
   if (route === 'control') {
@@ -586,10 +806,25 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, { ok: true, changed });
   }
 
+  if (route === 'react') {
+    const p = who.player;
+    if (!p) return sendJson(res, 403, { error: 'The host screen cannot react.' });
+    const e = String(body.e || '');
+    if (!REACTS.includes(e)) return sendJson(res, 400, { error: 'Unknown reaction.' });
+    const now = Date.now();
+    p.reacts = (p.reacts || []).filter((t) => now - t < 10000);
+    if (p.reacts.length >= 8 || now - (p.reacts[p.reacts.length - 1] || 0) < 500) return sendJson(res, 429, { error: 'Easy there, pilot!' });
+    p.reacts.push(now);
+    emit(room, 'react', { e, n: p.name, c: p.color, pid: p.pid });
+    return sendJson(res, 200, { ok: true });
+  }
+
   if (route === 'leave') {
     if (who.player && !who.isHost) {
       room.players.delete(who.player.pid);
       kick(room, who.player.pid, 'You left the game.');
+      // the last person left the Star Party: stop the clock now rather than play to the bots
+      if (room.live && !humansOnline(room)) livePause(room);
       broadcast(room);
       checkAllIn(room);
     }
@@ -612,7 +847,8 @@ function serveStatic(req, res, pathname) {
   try { p = decodeURIComponent(p); } catch (_) { /* keep raw */ }
   if (p === '/' || !path.extname(p)) p = '/index.html';
   const fp = path.normalize(path.join(PUBLIC_DIR, p));
-  if (!fp.startsWith(PUBLIC_DIR)) { res.writeHead(403); return res.end(); }
+  // inside public/ only (a bare prefix check would also let "public-old/..." through)
+  if (fp !== PUBLIC_DIR && !fp.startsWith(PUBLIC_DIR + path.sep)) { res.writeHead(403); return res.end(); }
   fs.readFile(fp, (err, data) => {
     if (err) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Not found'); }
     res.writeHead(200, { 'Content-Type': MIME[path.extname(fp)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });

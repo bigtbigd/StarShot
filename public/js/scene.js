@@ -15,6 +15,8 @@
   const MAXT = SS.TIERS.length - 1; // 6 = supernova
   SS.MAXT = MAXT;
   SS.PLAYER_COLORS = ['#ff6b6b', '#ffb84d', '#ffe066', '#4ade80', '#38bdf8', '#818cf8', '#c084fc', '#f472b6'];
+  // fonts the canvases draw with (Settings → Fonts swaps them; K scales a font to the default's size)
+  SS.font = SS.font || { mono: '"VT323", ui-monospace, monospace', display: '"Pixelify Sans", system-ui, sans-serif', monoK: 1, displayK: 1 };
 
   // World altitudes (in "units") where each tier's rocket stops.
   const STOP = [150, 700, 1100, 1500, 2500, 3600, 4900];
@@ -27,6 +29,13 @@
   const rgba = (c, a = 1) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
   const hex = (h) => { h = h.replace('#', ''); return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)]; };
   const TAU = Math.PI * 2;
+  // hue/sat/light → [r, g, b]
+  const hsl = (h, s, l) => {
+    s /= 100; l /= 100;
+    const k = (n) => (n + h / 30) % 12, a = s * Math.min(l, 1 - l);
+    const f = (n) => l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1));
+    return [Math.round(255 * f(0)), Math.round(255 * f(8)), Math.round(255 * f(4))];
+  };
 
   function mulberry(a) {
     return () => {
@@ -100,7 +109,7 @@
       ctx.setLineDash([]);
       ctx.shadowBlur = 0;
       const fs = v.labelSize || 12;
-      ctx.font = `400 ${Math.round(fs*1.3)}px "VT323", ui-monospace, monospace`;
+      ctx.font = `400 ${Math.round(fs * 1.3 * SS.font.monoK)}px ${SS.font.mono}`;
       ctx.textAlign = 'right';
       ctx.textBaseline = 'bottom';
       ctx.fillStyle = rgba(c, on ? 1 : 0.6 + f * 0.4);
@@ -115,19 +124,27 @@
     ctx.rotate(o.tilt || 0);
     ctx.scale(s, s);
     const thrust = o.thrust || 0;
+    const skin = o.skin || null;
     if (thrust > 0.02) {
       const fl = 0.85 + Math.random() * 0.3;
       const len = (18 + 46 * thrust) * fl;
+      // flame colours: the skin's (rainbow skins cycle through the hues)
+      let fc = null;
+      if (skin) {
+        fc = skin.flame.map(hex);
+        if (skin.rainbow) { const hh = (performance.now() / 6) % 360; fc[2] = hsl(hh, 95, 62); fc[1] = hsl((hh + 50) % 360, 100, 78); }
+      }
+      const c1 = fc ? fc[1] : [255, 214, 110], c2 = fc ? fc[2] : [255, 120, 60];
       const glow = ctx.createRadialGradient(0, 8, 0, 0, 8, 34 + 30 * thrust);
-      glow.addColorStop(0, `rgba(255,170,80,${0.35 * thrust + 0.1})`);
-      glow.addColorStop(1, 'rgba(255,120,60,0)');
+      glow.addColorStop(0, rgba(c2.map((v, i) => Math.round((v + c1[i]) / 2)), 0.35 * thrust + 0.1));
+      glow.addColorStop(1, rgba(c2, 0));
       ctx.fillStyle = glow;
       ctx.fillRect(-70, -40, 140, 130);
       const g = ctx.createLinearGradient(0, 0, 0, len);
       g.addColorStop(0, 'rgba(255,255,235,1)');
-      g.addColorStop(0.25, 'rgba(255,214,110,0.95)');
-      g.addColorStop(0.6, 'rgba(255,120,60,0.8)');
-      g.addColorStop(1, 'rgba(255,60,80,0)');
+      g.addColorStop(0.25, rgba(c1, 0.95));
+      g.addColorStop(0.6, rgba(c2, 0.8));
+      g.addColorStop(1, fc ? rgba(c2, 0) : 'rgba(255,60,80,0)');
       ctx.fillStyle = g;
       ctx.beginPath();
       ctx.moveTo(-7.5, 0);
@@ -155,7 +172,8 @@
     body.lineTo(10.5, -3);
     body.closePath();
     const bg = ctx.createLinearGradient(-11, 0, 11, 0);
-    bg.addColorStop(0, '#b8c2e0'); bg.addColorStop(0.35, '#ffffff'); bg.addColorStop(0.7, '#e4e9f8'); bg.addColorStop(1, '#8e9ac0');
+    const bc = skin ? skin.body : ['#b8c2e0', '#ffffff', '#e4e9f8', '#8e9ac0'];
+    bg.addColorStop(0, bc[0]); bg.addColorStop(0.35, bc[1]); bg.addColorStop(0.7, bc[2]); bg.addColorStop(1, bc[3]);
     ctx.fillStyle = bg;
     ctx.fill(body);
     ctx.save();
@@ -183,7 +201,7 @@
     ctx.save();
     if (o.scale && o.scale !== 1) { ctx.translate(x, y); ctx.scale(o.scale, o.scale); ctx.translate(-x, -y); }
     if (o.tilt) { ctx.translate(x, y); ctx.rotate(o.tilt); ctx.translate(-x, -y); }
-    ctx.font = `700 ${fs}px "Pixelify Sans", system-ui, sans-serif`;
+    ctx.font = `700 ${Math.round(fs * SS.font.displayK)}px ${SS.font.display}`;
     let t = text;
     const maxW = o.maxW || 9999;
     while (ctx.measureText(t).width > maxW - fs * 1.6 && t.length > 3) t = t.slice(0, -2);
@@ -241,6 +259,12 @@
           ctx.globalAlpha = clamp(t * 0.9, 0, 1);
           ctx.fillStyle = fireColor(1 - t);
           ctx.beginPath(); ctx.arc(p.x, y, p.size * (0.35 + t * 0.75), 0, TAU); ctx.fill();
+        } else if (p.kind === 'ring') {
+          // a hollow little ring of stardust (the rocket's trail)
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.globalAlpha = clamp(t * (p.alpha || 0.7), 0, 1);
+          ctx.strokeStyle = p.color; ctx.lineWidth = 1.2;
+          ctx.beginPath(); ctx.arc(p.x, y, p.size, 0, TAU); ctx.stroke();
         } else if (p.kind === 'spark') {
           ctx.globalCompositeOperation = 'lighter';
           ctx.globalAlpha = clamp(t, 0, 1);
@@ -515,12 +539,12 @@
           drawRocket(ctx, x, y, s, { thrust: r.thrust, accent: SS.PLAYER_COLORS[r.color % 8], tilt: r.tilt });
           const off = n > 6 && r.i % 2 ? 22 : 0;
           if (r.answer) {
-            const col = r.tier === 0 ? (r.landed ? T.color : '#eef1ff') : tierColorAt(r.alt, r.tier);
+            const col = SS.TIERS[r.tier] ? SS.TIERS[r.tier].color : (r.tier === 0 ? (r.landed ? T.color : '#eef1ff') : tierColorAt(r.alt, r.tier)); // rarity colour from the start
             drawPill(ctx, x, y - 80 * s - 6 - off, r.answer, col, { size: clamp(Math.round(laneW / 7), 10, 15), lit: r.landed, tint: col !== '#eef1ff', glow: r.landed && r.tier >= 5 ? 14 : r.pop * 12, maxW: Math.max(70, laneW * 1.8), scale: 1 + r.pop * 0.2 });
           }
         }
         ctx.save();
-        ctx.font = `600 ${clamp(Math.round(laneW / 8), 9, 13)}px "Pixelify Sans", system-ui, sans-serif`;
+        ctx.font = `600 ${Math.round(clamp(Math.round(laneW / 8), 9, 13) * SS.font.displayK)}px ${SS.font.display}`;
         ctx.textAlign = 'center';
         ctx.fillStyle = r.status === 'none' ? 'rgba(140,150,190,0.6)' : 'rgba(225,230,255,0.85)';
         let nm = r.name;
@@ -603,12 +627,13 @@
   })();
 
   /* --------------------------------------------------------- DOM artwork */
-  SS.rocketSVG = (color = '#ff5e7a', flame = false, cls = '') => `
+  // skin (optional): { body: [edge, light, mid, shade], flame: [core, mid, outer] } from Settings → Rocket
+  SS.rocketSVG = (color = '#ff5e7a', flame = false, cls = '', skin = null) => `
 <svg class="${cls}" viewBox="0 0 40 66" aria-hidden="true">
-  ${flame ? '<g class="flame"><path d="M14.5 46 Q20 70 25.5 46Z" fill="#ff7a45"/><path d="M16.8 46 Q20 60 23.2 46Z" fill="#ffe08a"/></g>' : ''}
+  ${flame ? `<g class="flame"><path d="M14.5 46 Q20 70 25.5 46Z" fill="${skin ? skin.flame[2] : '#ff7a45'}"/><path d="M16.8 46 Q20 60 23.2 46Z" fill="${skin ? skin.flame[1] : '#ffe08a'}"/></g>` : ''}
   <path d="M14 33 L5 47 L14 43Z M26 33 L35 47 L26 43Z" fill="${color}"/>
-  <path d="M14 46 V22 Q14 10 20 2 Q26 10 26 22 V46Z" fill="#dfe5f7"/>
-  <path d="M14 46 V22 Q14 10 20 2 V46Z" fill="#ffffff"/>
+  <path d="M14 46 V22 Q14 10 20 2 Q26 10 26 22 V46Z" fill="${skin ? skin.body[2] : '#dfe5f7'}"/>
+  <path d="M14 46 V22 Q14 10 20 2 V46Z" fill="${skin ? skin.body[1] : '#ffffff'}"/>
   <path d="M15.6 11.5 Q17.5 6 20 2 Q22.5 6 24.4 11.5Z" fill="${color}"/>
   <rect x="14" y="40" width="12" height="2.6" fill="${color}"/>
   <rect x="18.8" y="36" width="2.4" height="12" rx="1" fill="${color}"/>
