@@ -543,12 +543,12 @@
       if (FX.sway) {
         // a lazy pendulum swing that grows, then calms right down before it lands
         const env = Math.sin(Math.PI * Math.min(1, u)) * (f.tier === 1 ? 0.55 : 1);
-        const amp = Math.min(w * 0.17, 74 * s) * (SS.calm ? 0.35 : 1);
+        const amp = Math.min(w * 0.06, 26 * s) * (SS.calm ? 0.35 : 1); // gentle: a soft drift, not a big swing
         const ph = (t - f.IGNITE) * f.swayW + f.swayP;
         const nx = amp * env * Math.sin(ph);
         const vx = dt > 0 ? (nx - f.sx) / dt : 0;
         f.sx = nx;
-        R.tilt += (clamp(vx * 0.0021, -0.3, 0.3) - R.tilt) * Math.min(1, dt * 8);
+        R.tilt += (clamp(vx * 0.0016, -0.1, 0.1) - R.tilt) * Math.min(1, dt * 5);
       } else if (u < 1) R.tilt = Math.sin(t * 3.1) * 0.035 * (1 - u);
       // the target line throbs as you close in on a rare one
       if (f.deep && u > 0.72 && u < 1) flash[f.tier] = Math.max(flash[f.tier], ((u - 0.72) / 0.28) * (0.55 + 0.45 * Math.sin(t * 13)));
@@ -848,7 +848,7 @@
     const ry = v.y(drawAlt) + (Math.random() - 0.5) * kick;
     // the answer tag hangs back a moment as the rocket swings, then catches up
     if (tagX == null || !R.visible || Math.abs(tagX - rx) > w) tagX = rx;
-    tagX += (rx - tagX) * Math.min(1, dt * 5.5);
+    tagX += (rx - tagX) * Math.min(1, dt * 8);
     if (R.visible && thrust > 0.02) A.emitExhaust(parts, rx, drawAlt, vel, thrust, dt, v, s);
     parts.update(dt);
     for (let i = 0; i <= MAXT; i++) flash[i] = Math.max(0, flash[i] - dt * 1.6);
@@ -923,7 +923,7 @@
 
     if (R.visible && R.answer && R.pillA > 0.02) {
       ctx.globalAlpha = R.pillA;
-      const lag = FX.sway ? clamp((tagX - rx) * 0.006, -0.28, 0.28) : 0;
+      const lag = FX.sway ? clamp((tagX - rx) * 0.004, -0.08, 0.08) : 0;
       A.drawPill(ctx, FX.sway ? tagX : rx, ry - 80 * s - 10, R.answer.toUpperCase(), R.pillColor, {
         size: Math.round(17 * k), lit: R.pillLit, tint: R.pillColor !== '#eef1ff',
         glow: R.pillLit ? 22 : R.pop * 18, maxW: w - 24, scale: 1 + R.pop * 0.22, tilt: R.tilt * 0.8 - lag,
@@ -994,7 +994,7 @@
         SUSPENSE: deep ? 1.9 : 1.4,
         answer: o.answer || '', pillAt: (o.pillDelay || 0) / 1000, pillShown: false,
         sfx: o.sfx, onLand: o.onLand, landedAt: null, passed: new Set(), fired: {}, trail: 0,
-        sx: 0, kick: 0, swayW: 2.3 + Math.random() * 0.5, swayP: Math.random() < 0.5 ? 0 : Math.PI,
+        sx: 0, kick: 0, swayW: 1.7 + Math.random() * 0.3, swayP: Math.random() < 0.5 ? 0 : Math.PI,
       };
       const mine = F;
       return { stop() { if (mine) { mine.onLand = null; } } };
